@@ -147,3 +147,14 @@ th { color: var(--muted); font-weight: 600; background: var(--surface-2); }
   padding: 10px 16px; border-radius: 999px; font-size: 13px; z-index: 90;
   box-shadow: 0 8px 24px rgba(0,0,0,0.45);
 }
+
+.topbar .btn { white-space: nowrap; flex-shrink: 0; }
+.module-panel-anchor { scroll-margin-top: 72px; border-color: rgba(56,189,248,0.45); }
+.panel-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
+}
+.doc-box {
+  margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border);
+}
+.doc-actions { display: flex; flex-wrap: wrap; gap: 4px; }

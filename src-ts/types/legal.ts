@@ -53,6 +53,16 @@ export type DocumentCategory =
   | 'Garnishee Notice'
   | 'Stay Order'
   | 'Recovery Proof'
+  | 'Advocate Receipt'
+  | 'Service Affidavit'
+  | 'Bailiff Receipt'
+  | 'Attachment Order'
+  | 'Show Cause Reply'
+  | 'Garnishee Reply'
+  | 'Court Deposit Challan'
+  | 'Withdrawal Voucher'
+  | 'Expense Receipt'
+  | 'Court Order'
   | 'Other Documents';
 
 export interface PartyRecord {

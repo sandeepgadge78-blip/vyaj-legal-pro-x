@@ -5,7 +5,8 @@ import {
   computeRecoveryAllocation,
   formatRupeesFromPaise,
 } from '../core/legal-case-engine.js';
-import type { LegalCaseRepository } from '../data/legal-case-repo.js';
+import type { LegalCaseBundle, LegalCaseRepository } from '../data/legal-case-repo.js';
+import { openVaultDocumentAction, storeEncryptedVaultFile } from '../data/vault-service.js';
 import type { CaseCategory, DocumentCategory, ExpenseCategory, RecoverySource } from '../types/legal.js';
 import { clearNode, el, makeId, rupeesInputToPaise, showToast, todayIso } from '../ui/dom-utils.js';
 import { openSmartPdfImportModal } from './legal-pdf-import.js';
@@ -51,22 +52,48 @@ export function renderCaseWorkspace(params: {
   let activeTab: CaseTabKey = 'details';
   let asOfDate = todayIso();
 
-  const render = (): void => {
-    clearNode(container);
-    const bundle = repo.getCaseBundle(caseId);
-    if (!bundle) {
-      container.appendChild(el('div', { className: 'alert alert-danger' }, 'Case not found.'));
-      container.appendChild(el('button', { className: 'btn', onClick: onBack }, 'Back to Cases'));
-      return;
-    }
+  // Stable DOM slots: switching tabs or saving records NEVER clears the whole page or jumps to top
+  clearNode(container);
+  const summarySlot = el('div');
+  const gridSlot = el('div', { id: 'case-21-grid', className: 'menu-21-grid', style: 'scroll-margin-top:72px;' });
+  const panelSlot = el('div', { id: 'active-module-panel', className: 'card module-panel-anchor' });
+  container.appendChild(summarySlot);
+  container.appendChild(gridSlot);
+  container.appendChild(panelSlot);
 
-    const c = bundle.legalCase;
+  const tileButtons = new Map<CaseTabKey, HTMLButtonElement>();
+  for (const [key, label] of CASE_BUTTONS_21) {
+    const btn = el('button', {
+      className: `tile-btn${activeTab === key ? ' active' : ''}`,
+      onClick: () => {
+        if (key === 'print_pdf') {
+          onOpenReports(caseId);
+          return;
+        }
+        activeTab = key;
+        syncActiveTile();
+        renderActivePanelOnly();
+        requestAnimationFrame(() => {
+          panelSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      },
+    }, label);
+    tileButtons.set(key, btn);
+    gridSlot.appendChild(btn);
+  }
+
+  function syncActiveTile(): void {
+    for (const [k, btn] of tileButtons.entries()) {
+      btn.className = `tile-btn${activeTab === k ? ' active' : ''}`;
+    }
+  }
+
+  function computeBundleSummary(bundle: LegalCaseBundle) {
     const agreedFee = bundle.advocates.length > 0
       ? bundle.advocates.reduce((s, a) => s + a.agreedTotalFeePaise, 0)
       : null;
-
-    const summary = buildCaseFinancialSummary({
-      legalCase: c,
+    return buildCaseFinancialSummary({
+      legalCase: bundle.legalCase,
       asOfDate,
       recoveries: bundle.recoveries,
       deposits: bundle.courtDeposits,
@@ -75,9 +102,29 @@ export function renderCaseWorkspace(params: {
       advocateAgreedFeePaise: agreedFee,
       feePayments: bundle.feePayments,
     });
+  }
 
-    // Top Header + Live Summary Card
-    container.appendChild(
+  function renderSummaryOnly(): void {
+    clearNode(summarySlot);
+    const bundle = repo.getCaseBundle(caseId);
+    if (!bundle) {
+      summarySlot.appendChild(el('div', { className: 'alert alert-danger' }, 'Case not found.'));
+      summarySlot.appendChild(el('button', { className: 'btn', onClick: onBack }, 'Back to Cases'));
+      gridSlot.style.display = 'none';
+      panelSlot.style.display = 'none';
+      return;
+    }
+    gridSlot.style.display = '';
+    panelSlot.style.display = '';
+
+    const c = bundle.legalCase;
+    const summary = computeBundleSummary(bundle);
+    const courtBalanceLabel =
+      summary.pendingInCourtPaise === null
+        ? 'Not verified'
+        : `${formatRupeesFromPaise(summary.pendingInCourtPaise)} (${summary.courtDepositStatus})`;
+
+    summarySlot.appendChild(
       el('div', { className: 'card' },
         el('div', { className: 'card-header' },
           el('div', {},
@@ -97,7 +144,7 @@ export function renderCaseWorkspace(params: {
           kv('Baki Court Interest', formatRupeesFromPaise(summary.pendingCourtInterestPaise)),
           kv('Total Recoverable', formatRupeesFromPaise(summary.totalRecoverablePaise)),
           kv('Total Recovery', formatRupeesFromPaise(summary.totalRecoveryPaise)),
-          kv('Pending in Court', `${formatRupeesFromPaise(summary.pendingInCourtPaise)} (${summary.courtDepositStatus})`),
+          kv('Pending in Court', courtBalanceLabel),
           kv('Advocate Fee Baki / Expenses', `${formatRupeesFromPaise(summary.advocateFeePendingPaise)} / ${formatRupeesFromPaise(summary.actualExpensesPaise)}`),
         ),
         summary.requiresOrder21Rule22ShowCause
@@ -105,116 +152,158 @@ export function renderCaseWorkspace(params: {
           : null,
       ),
     );
+  }
 
-    // Exact 21 Case Buttons Grid (Section 6)
-    const menuGrid = el('div', { className: 'menu-21-grid' });
-    for (const [key, label] of CASE_BUTTONS_21) {
-      menuGrid.appendChild(
-        el('button', {
-          className: `tile-btn${activeTab === key ? ' active' : ''}`,
-          onClick: () => {
-            if (key === 'print_pdf') {
-              onOpenReports(caseId);
-              return;
-            }
-            activeTab = key;
-            render();
-          },
-        }, label),
-      );
-    }
-    container.appendChild(menuGrid);
+  function renderActivePanelOnly(): void {
+    clearNode(panelSlot);
+    const bundle = repo.getCaseBundle(caseId);
+    if (!bundle) return;
+    const summary = computeBundleSummary(bundle);
+    renderModulePanel(panelSlot, activeTab, bundle, summary);
+  }
 
-    // Active Module Panel
-    const panel = el('div', { className: 'card' });
-    container.appendChild(panel);
-    renderModulePanel(panel, activeTab, bundle, summary);
-  };
+  function renderAll(): void {
+    renderSummaryOnly();
+    renderActivePanelOnly();
+  }
 
   function kv(label: string, value: string): HTMLElement {
     return el('div', { className: 'kv-item' }, el('div', { className: 'kv-k' }, label), el('div', { className: 'kv-v' }, value));
   }
 
+  function field(label: string, control: HTMLElement): HTMLElement {
+    return el('div', { className: 'field' }, el('label', {}, label), control);
+  }
+
+  function panelHeader(title: string, subtitle?: string): HTMLElement {
+    return el('div', { className: 'panel-bar' },
+      el('div', {},
+        el('div', { className: 'card-title' }, title),
+        subtitle ? el('div', { className: 'card-sub' }, subtitle) : null,
+      ),
+      el('button', {
+        className: 'btn btn-sm',
+        style: 'white-space:nowrap;',
+        onClick: () => gridSlot.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      }, '↑ All 21 Options'),
+    );
+  }
+
+  /**
+   * Helper to upload an optional inline PDF/Photo directly from a module form into Encrypted Vault.
+   */
+  async function uploadInlineFileToVault(
+    file: File | undefined,
+    category: DocumentCategory,
+    bundle: LegalCaseBundle,
+    docDate?: string,
+    docNumber?: string,
+  ): Promise<string | undefined> {
+    if (!file) return undefined;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const docId = makeId('doc');
+    const meta = await storeEncryptedVaultFile({
+      caseId,
+      docId,
+      category,
+      fileName: file.name,
+      mimeType: file.type || 'application/pdf',
+      plainBytes: bytes,
+      existingDocs: bundle.documents,
+      documentDate: docDate || todayIso(),
+      documentNumber: docNumber,
+    });
+    repo.addDocument(caseId, meta);
+    return docId;
+  }
+
+  /**
+   * Reusable Encrypted Document Vault Panel (Upload + View + Download + Print + Replace Version).
+   * Embedded across EVERY document-capable module in the app.
+   */
   function renderDocSection(
-    panel: HTMLElement,
+    parent: HTMLElement,
     title: string,
     categories: DocumentCategory[],
-    bundle: NonNullable<ReturnType<LegalCaseRepository['getCaseBundle']>>,
+    bundle: LegalCaseBundle,
+    options: { showSmartReimport?: boolean; isSubSection?: boolean } = {},
   ): void {
-    panel.appendChild(el('div', { className: 'card-title' }, title));
+    const wrap = options.isSubSection ? el('div', { className: 'doc-box' }) : el('div');
+    parent.appendChild(wrap);
+
+    if (options.isSubSection) {
+      wrap.appendChild(el('div', { className: 'card-title', style: 'font-size:14px;' }, title));
+    } else {
+      wrap.appendChild(panelHeader(title, 'Encrypted AES-256-GCM Vault · Versioned (Original never deleted)'));
+    }
+
     const catSelect = el('select', {}, ...categories.map((cat) => el('option', { value: cat }, cat)));
-    const docNum = el('input', { className: 'input', placeholder: 'Document Number' });
+    const docNum = el('input', { className: 'input', placeholder: 'Doc / Ref / Order No' });
     const docDate = el('input', { className: 'input', type: 'date', value: todayIso() });
-    const exhibitNo = el('input', { className: 'input', placeholder: 'Exhibit No (e.g. Exh. 14)' });
+    const exhibitNo = el('input', { className: 'input', placeholder: 'Exhibit No (optional)' });
     const fileInput = el('input', { type: 'file', accept: '.pdf,image/*', className: 'input' });
 
-    panel.appendChild(
+    wrap.appendChild(
       el('div', { className: 'form-grid' },
-        field('Document Type', catSelect),
-        field('Document Number', docNum),
+        categories.length > 1 ? field('Document Type', catSelect) : null,
+        field('Document / Ref No', docNum),
         field('Document Date', docDate),
         field('Exhibit Number', exhibitNo),
         field('Upload PDF / Photo', fileInput),
       ),
     );
 
-    panel.appendChild(
+    const doUpload = async (supersedesDocId?: string): Promise<void> => {
+      const file = fileInput.files?.[0];
+      if (!file) { showToast('Select a PDF or image file first'); return; }
+      const cat = (categories.length > 1 ? catSelect.value : categories[0]!) as DocumentCategory;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const meta = await storeEncryptedVaultFile({
+          caseId,
+          docId: makeId('doc'),
+          category: cat,
+          fileName: file.name,
+          mimeType: file.type || 'application/pdf',
+          plainBytes: bytes,
+          existingDocs: bundle.documents,
+          documentDate: docDate.value,
+          documentNumber: docNum.value.trim() || undefined,
+          exhibitNumber: exhibitNo.value.trim() || undefined,
+          supersedesDocId,
+        });
+        repo.addDocument(caseId, meta);
+        showToast(`${cat} v${meta.version} encrypted & saved in Vault`);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : String(e));
+      }
+    };
+
+    wrap.appendChild(
       el('div', { className: 'row-actions' },
-        el('button', {
-          className: 'btn btn-primary btn-sm',
-          onClick: async () => {
-            const file = fileInput.files?.[0];
-            if (!file) { showToast('Select a PDF or image file first'); return; }
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            const hashBuf = await crypto.subtle.digest('SHA-256', bytes);
-            const sha = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
-            const cat = catSelect.value as DocumentCategory;
-            const prevCount = bundle.documents.filter((d) => d.category === cat).length;
-            try {
-              repo.addDocument(caseId, {
-                id: makeId('doc'),
-                caseId,
-                category: cat,
-                fileName: file.name,
-                mimeType: file.type || 'application/pdf',
-                byteSize: bytes.byteLength,
-                sha256: sha,
-                version: prevCount + 1,
-                documentDate: docDate.value,
-                documentNumber: docNum.value.trim() || undefined,
-                exhibitNumber: exhibitNo.value.trim() || undefined,
-                storageBackend: 'indexeddb',
-                ivBase64: '',
-                wrappedDekBase64: '',
-                wrappedDekIvBase64: '',
-                uploadedAt: Date.now(),
-              });
-              showToast(`${cat} v${prevCount + 1} added (Original versions preserved)`);
-            } catch (e) {
-              showToast(e instanceof Error ? e.message : String(e));
-            }
-          },
-        }, 'Save Versioned Document'),
-        el('button', {
-          className: 'btn btn-sm',
-          onClick: () => openSmartPdfImportModal({
-            repo,
-            targetCase: bundle.legalCase,
-            onClose: () => {},
-            onCaseCreated: () => render(),
-          }),
-        }, 'Smart PDF Re-Import'),
+        el('button', { className: 'btn btn-primary btn-sm', onClick: () => { void doUpload(); } }, 'Upload & Encrypt PDF / Photo'),
+        options.showSmartReimport !== false
+          ? el('button', {
+              className: 'btn btn-sm',
+              onClick: () => openSmartPdfImportModal({
+                repo,
+                targetCase: bundle.legalCase,
+                onClose: () => {},
+                onCaseCreated: () => renderAll(),
+              }),
+            }, 'Smart PDF Re-Import')
+          : null,
       ),
     );
 
     const docs = bundle.documents.filter((d) => categories.includes(d.category));
     if (docs.length === 0) {
-      panel.appendChild(el('div', { className: 'alert alert-info' }, 'No documents uploaded in this section yet.'));
+      wrap.appendChild(el('div', { className: 'alert alert-info' }, 'No documents uploaded in this section yet.'));
     } else {
-      panel.appendChild(
+      wrap.appendChild(
         el('div', { className: 'table-wrap' },
           el('table', {},
-            el('thead', {}, el('tr', {}, el('th', {}, 'Type'), el('th', {}, 'Ver'), el('th', {}, 'File'), el('th', {}, 'Date'), el('th', {}, 'Exhibit'), el('th', {}, 'SHA-256'))),
+            el('thead', {}, el('tr', {}, el('th', {}, 'Type'), el('th', {}, 'Ver'), el('th', {}, 'File'), el('th', {}, 'Date'), el('th', {}, 'Exhibit'), el('th', {}, 'Actions'))),
             el('tbody', {}, ...docs.map((d) =>
               el('tr', {},
                 el('td', {}, d.category),
@@ -222,7 +311,28 @@ export function renderCaseWorkspace(params: {
                 el('td', {}, d.fileName),
                 el('td', {}, d.documentDate ?? '-'),
                 el('td', {}, d.exhibitNumber ?? '-'),
-                el('td', {}, `${d.sha256.slice(0, 12)}...`),
+                el('td', {},
+                  el('div', { className: 'doc-actions' },
+                    el('button', {
+                      className: 'btn btn-sm',
+                      onClick: async () => {
+                        try { await openVaultDocumentAction(d, 'view'); } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+                      },
+                    }, 'View'),
+                    el('button', {
+                      className: 'btn btn-sm',
+                      onClick: async () => {
+                        try { await openVaultDocumentAction(d, 'download'); } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+                      },
+                    }, 'Download'),
+                    el('button', {
+                      className: 'btn btn-sm',
+                      onClick: async () => {
+                        try { await openVaultDocumentAction(d, 'print'); } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+                      },
+                    }, 'Print'),
+                  ),
+                ),
               ),
             )),
           ),
@@ -234,13 +344,13 @@ export function renderCaseWorkspace(params: {
   function renderModulePanel(
     panel: HTMLElement,
     tab: CaseTabKey,
-    bundle: NonNullable<ReturnType<LegalCaseRepository['getCaseBundle']>>,
+    bundle: LegalCaseBundle,
     summary: ReturnType<typeof buildCaseFinancialSummary>,
   ): void {
     const c = bundle.legalCase;
 
     if (tab === 'details') {
-      panel.appendChild(el('div', { className: 'card-title' }, '7. Case Details & Multi-Party Records'));
+      panel.appendChild(panelHeader('7. Case Details & Multi-Party Records', 'Edit core case identity, status, plaintiffs, defendants & addresses'));
       const caseNumIn = el('input', { className: 'input', value: c.caseNumber });
       const cnrIn = el('input', { className: 'input', value: c.cnr });
       const courtIn = el('input', { className: 'input', value: c.courtName });
@@ -272,12 +382,11 @@ export function renderCaseWorkspace(params: {
         ),
       );
 
-      // Multi-party Plaintiff/Defendant adder
       const roleSel = el('select', {}, el('option', { value: 'defendant' }, 'Defendant'), el('option', { value: 'plaintiff' }, 'Plaintiff'));
       const pName = el('input', { className: 'input', placeholder: 'Full Name' });
       const pHome = el('input', { className: 'input', placeholder: 'Home Address' });
       const pOffice = el('input', { className: 'input', placeholder: 'Office Address' });
-      panel.appendChild(el('div', { className: 'card-title', style: 'margin-top:14px;' }, 'Add Plaintiff / Defendant'));
+      panel.appendChild(el('div', { className: 'card-title', style: 'margin-top:14px;font-size:14px;' }, 'Add Plaintiff / Defendant'));
       panel.appendChild(el('div', { className: 'form-grid' }, field('Role', roleSel), field('Name', pName), field('Home Address', pHome), field('Office Address', pOffice)));
       panel.appendChild(el('button', {
         className: 'btn btn-sm',
@@ -320,40 +429,54 @@ export function renderCaseWorkspace(params: {
     }
 
     if (tab === 'advocate') {
-      panel.appendChild(el('div', { className: 'card-title' }, '11. Advocate Fee Management (Audited Reversals Only)'));
+      panel.appendChild(panelHeader('11. Advocate Fee Management (Audited Reversals Only)', 'Add advocates, record fee payments & upload fee receipts'));
       const advName = el('input', { className: 'input', placeholder: 'Advocate Name' });
+      const advPhone = el('input', { className: 'input', placeholder: 'Phone (optional)' });
       const agreed = el('input', { className: 'input', type: 'number', placeholder: 'Agreed Total Fee (Rs)' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Advocate Name', advName), field('Agreed Total Fee (Rs)', agreed)));
+      panel.appendChild(el('div', { className: 'form-grid' }, field('Advocate Name', advName), field('Contact', advPhone), field('Agreed Total Fee (Rs)', agreed)));
       panel.appendChild(el('button', {
         className: 'btn btn-sm',
         onClick: () => {
-          if (!advName.value.trim()) return;
-          repo.addAdvocate(caseId, { id: makeId('adv'), caseId, name: advName.value.trim(), agreedTotalFeePaise: rupeesInputToPaise(agreed.value), createdAt: Date.now() });
+          if (!advName.value.trim()) { showToast('Enter Advocate Name'); return; }
+          repo.addAdvocate(caseId, { id: makeId('adv'), caseId, name: advName.value.trim(), phone: advPhone.value.trim() || undefined, agreedTotalFeePaise: rupeesInputToPaise(agreed.value), createdAt: Date.now() });
           showToast('Advocate added');
         },
       }, 'Add Advocate'));
 
+      if (bundle.advocates.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Advocate'), el('th', {}, 'Phone'), el('th', {}, 'Agreed Fee'))),
+            el('tbody', {}, ...bundle.advocates.map((a) => el('tr', {}, el('td', {}, a.name), el('td', {}, a.phone ?? '-'), el('td', {}, formatRupeesFromPaise(a.agreedTotalFeePaise))))),
+          ),
+        ));
+      }
+
       const feeType = el('select', {}, ...(['Advance', 'Hearing', 'Drafting', 'Darkhast', 'Other'] as const).map((t) => el('option', { value: t }, t)));
       const feeAmt = el('input', { className: 'input', type: 'number', placeholder: 'Payment Amount (Rs)' });
       const feeDate = el('input', { className: 'input', type: 'date', value: todayIso() });
-      panel.appendChild(el('div', { className: 'form-grid', style: 'margin-top:10px;' }, field('Fee Type', feeType), field('Amount (Rs)', feeAmt), field('Date', feeDate)));
+      const feeReceipt = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid', style: 'margin-top:10px;' }, field('Fee Type', feeType), field('Amount (Rs)', feeAmt), field('Date', feeDate), field('Receipt PDF / Photo (optional)', feeReceipt)));
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
-        onClick: () => {
+        onClick: async () => {
           const p = rupeesInputToPaise(feeAmt.value);
           if (p <= 0) { showToast('Enter valid fee amount'); return; }
-          repo.addFeePayment(caseId, {
-            id: makeId('fee'), caseId, advocateId: bundle.advocates[0]?.id ?? 'default',
-            clientTxId: makeId('tx-fee'), feeType: feeType.value as 'Advance',
-            amountPaise: p, date: feeDate.value, isReversal: false, createdAt: Date.now(),
-          });
-          showToast('Fee payment recorded & tracked in Expenses');
+          try {
+            const receiptDocId = await uploadInlineFileToVault(feeReceipt.files?.[0], 'Advocate Receipt', bundle, feeDate.value);
+            repo.addFeePayment(caseId, {
+              id: makeId('fee'), caseId, advocateId: bundle.advocates[0]?.id ?? 'default',
+              clientTxId: makeId('tx-fee'), feeType: feeType.value as 'Advance',
+              amountPaise: p, date: feeDate.value, receiptDocId, isReversal: false, createdAt: Date.now(),
+            });
+            showToast('Fee payment recorded & tracked in Expenses');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
         },
       }, 'Add Fee Payment'));
 
       panel.appendChild(el('div', { className: 'table-wrap' },
         el('table', {},
-          el('thead', {}, el('tr', {}, el('th', {}, 'Date'), el('th', {}, 'Type'), el('th', {}, 'Amount'), el('th', {}, 'Status / Audit'))),
+          el('thead', {}, el('tr', {}, el('th', {}, 'Date'), el('th', {}, 'Type'), el('th', {}, 'Amount'), el('th', {}, 'Audit Action'))),
           el('tbody', {}, ...bundle.feePayments.map((fp) =>
             el('tr', {},
               el('td', {}, fp.date),
@@ -374,55 +497,93 @@ export function renderCaseWorkspace(params: {
           )),
         ),
       ));
+      renderDocSection(panel, 'Advocate Fee Receipts (PDF / Photo)', ['Advocate Receipt'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'summons') {
-      panel.appendChild(el('div', { className: 'card-title' }, '12. Court Summons & Bailiff Visits'));
+      panel.appendChild(panelHeader('12. Court Summons & Bailiff Visits', 'Record summons, multiple bailiff visits, and upload Summons/Report/Affidavit/Receipt PDFs'));
       const sumNo = el('input', { className: 'input', placeholder: 'Summons Number' });
       const sumDate = el('input', { className: 'input', type: 'date', value: todayIso() });
+      const sumDead = el('input', { className: 'input', type: 'date' });
+      const sumFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' }, field('Summons No', sumNo), field('Issue Date', sumDate), field('Service Deadline', sumDead), field('Summons PDF / Photo', sumFile)));
+      panel.appendChild(el('button', {
+        className: 'btn btn-sm',
+        onClick: async () => {
+          if (!sumNo.value.trim()) { showToast('Enter Summons Number'); return; }
+          try {
+            const summonsDocId = await uploadInlineFileToVault(sumFile.files?.[0], 'Summons', bundle, sumDate.value, sumNo.value.trim());
+            repo.addSummons(caseId, {
+              id: makeId('sum'), caseId, summonsNumber: sumNo.value.trim(), issueDate: sumDate.value,
+              defendantName: c.primaryDefendantName, serviceDeadline: sumDead.value || undefined,
+              summonsDocId, createdAt: Date.now(),
+            });
+            showToast('Summons saved');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+        },
+      }, 'Add Summons'));
+
       const bName = el('input', { className: 'input', placeholder: 'Bailiff Name' });
       const bPlace = el('input', { className: 'input', placeholder: 'Home or Office Address' });
+      const bAddrType = el('select', {}, el('option', { value: 'Home' }, 'Home'), el('option', { value: 'Office' }, 'Office'));
       const bResult = el('select', {}, ...(['Served', 'Pending', 'Refused', 'Not Found'] as const).map((r) => el('option', { value: r }, r)));
       const bFee = el('input', { className: 'input', type: 'number', placeholder: 'Process Fee (Rs)', value: '0' });
       const bTravel = el('input', { className: 'input', type: 'number', placeholder: 'Travel Expense (Rs)', value: '0' });
+      const bOther = el('input', { className: 'input', type: 'number', placeholder: 'Additional Lawful Exp (Rs)', value: '0' });
+      const bFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'card-title', style: 'margin-top:14px;font-size:14px;' }, 'Add Bailiff Visit'));
       panel.appendChild(el('div', { className: 'form-grid' },
-        field('Summons No', sumNo), field('Issue Date', sumDate), field('Bailiff Name', bName),
-        field('Visit Place', bPlace), field('Service Result', bResult), field('Process Fee (Rs)', bFee), field('Travel (Rs)', bTravel),
+        field('Bailiff Name', bName), field('Visit Place', bPlace), field('Address Type', bAddrType),
+        field('Service Result', bResult), field('Process Fee (Rs)', bFee), field('Travel (Rs)', bTravel),
+        field('Additional Exp (Rs)', bOther), field('Bailiff Report / Receipt PDF', bFile),
       ));
-      panel.appendChild(el('div', { className: 'row-actions' },
-        el('button', {
-          className: 'btn btn-sm',
-          onClick: () => {
-            if (!sumNo.value.trim()) return;
-            repo.addSummons(caseId, { id: makeId('sum'), caseId, summonsNumber: sumNo.value.trim(), issueDate: sumDate.value, defendantName: c.primaryDefendantName, createdAt: Date.now() });
-            showToast('Summons added');
-          },
-        }, 'Add Summons'),
-        el('button', {
-          className: 'btn btn-primary btn-sm',
-          onClick: () => {
-            if (!bName.value.trim()) { showToast('Enter Bailiff Name'); return; }
+      panel.appendChild(el('button', {
+        className: 'btn btn-primary btn-sm',
+        onClick: async () => {
+          if (!bName.value.trim()) { showToast('Enter Bailiff Name'); return; }
+          try {
+            const reportDocId = await uploadInlineFileToVault(bFile.files?.[0], 'Bailiff Report', bundle, todayIso());
             repo.addBailiffVisit(caseId, {
               id: makeId('bv'), caseId, summonsId: bundle.summons[0]?.id ?? 'general',
               bailiffName: bName.value.trim(), visitDateTime: `${todayIso()} 11:00`,
-              visitPlace: bPlace.value.trim() || 'Address on record', addressType: 'Home',
+              visitPlace: bPlace.value.trim() || 'Address on record', addressType: bAddrType.value as 'Home' | 'Office',
               serviceResult: bResult.value as 'Served',
               processFeePaise: rupeesInputToPaise(bFee.value),
               travelExpensePaise: rupeesInputToPaise(bTravel.value),
-              additionalLawfulExpensePaise: 0, createdAt: Date.now(),
+              additionalLawfulExpensePaise: rupeesInputToPaise(bOther.value),
+              bailiffReportDocId: reportDocId, createdAt: Date.now(),
             });
             showToast('Bailiff visit saved & auto-added to Court Expenses');
-          },
-        }, 'Add Bailiff Visit'),
-      ));
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+        },
+      }, 'Add Bailiff Visit'));
+
       const totalSummonsCost = bundle.bailiffVisits.reduce((s, v) => s + v.processFeePaise + v.travelExpensePaise + v.additionalLawfulExpensePaise, 0);
-      panel.appendChild(el('div', { className: 'alert alert-info' }, `Total Bailiff Visits: ${bundle.bailiffVisits.length} | Total Summons Cost: ${formatRupeesFromPaise(totalSummonsCost)}`));
+      panel.appendChild(el('div', { className: 'alert alert-info' }, `Summons: ${bundle.summons.length} | Bailiff Visits: ${bundle.bailiffVisits.length} | Total Summons Cost: ${formatRupeesFromPaise(totalSummonsCost)}`));
+
+      if (bundle.summons.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Summons No'), el('th', {}, 'Issue Date'), el('th', {}, 'Deadline'), el('th', {}, 'Defendant'))),
+            el('tbody', {}, ...bundle.summons.map((s) => el('tr', {}, el('td', {}, s.summonsNumber), el('td', {}, s.issueDate), el('td', {}, s.serviceDeadline ?? '-'), el('td', {}, s.defendantName)))),
+          ),
+        ));
+      }
+      if (bundle.bailiffVisits.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Date'), el('th', {}, 'Bailiff'), el('th', {}, 'Place'), el('th', {}, 'Result'), el('th', {}, 'Total Cost'))),
+            el('tbody', {}, ...bundle.bailiffVisits.map((v) => el('tr', {}, el('td', {}, v.visitDateTime), el('td', {}, v.bailiffName), el('td', {}, v.visitPlace), el('td', {}, v.serviceResult), el('td', {}, formatRupeesFromPaise(v.processFeePaise + v.travelExpensePaise + v.additionalLawfulExpensePaise))))),
+          ),
+        ));
+      }
+      renderDocSection(panel, 'Summons, Bailiff Reports, Service Affidavits & Receipts', ['Summons', 'Bailiff Report', 'Service Affidavit', 'Bailiff Receipt'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'judgment') {
-      panel.appendChild(el('div', { className: 'card-title' }, '13. Judgment Record'));
+      panel.appendChild(panelHeader('13. Judgment Record', 'Court-awarded principal, court-approved rate (separate from 18%), costs & Judgment PDF'));
       const jDate = el('input', { className: 'input', type: 'date', value: c.judgmentDate ?? '' });
       const jPrin = el('input', { className: 'input', type: 'number', value: String((c.decreePrincipalPaise ?? c.originalPrincipalPaise) / 100) });
       const jRate = el('input', { className: 'input', type: 'number', step: '0.25', value: String((c.courtInterestBps ?? 900) / 100) });
@@ -442,107 +603,189 @@ export function renderCaseWorkspace(params: {
           showToast('Judgment terms saved');
         },
       }, 'Save Judgment Terms'));
-      renderDocSection(panel, 'Judgment Order PDF', ['Judgment'], bundle);
+      renderDocSection(panel, 'Judgment Order PDFs', ['Judgment'], bundle, { isSubSection: true });
       return;
     }
 
     if (tab === 'decree') {
-      panel.appendChild(el('div', { className: 'card-title' }, '13. Decree & Independent Decree Service'));
+      panel.appendChild(panelHeader('13. Decree & Independent Decree Service', 'Decree terms, office inward service proof & encrypted PDFs'));
       const dDate = el('input', { className: 'input', type: 'date', value: c.decreeDate ?? '' });
+      const dPdf = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' }, field('Decree Date', dDate), field('Decree PDF (optional)', dPdf)));
+      panel.appendChild(el('button', {
+        className: 'btn btn-sm',
+        onClick: async () => {
+          try {
+            await uploadInlineFileToVault(dPdf.files?.[0], 'Decree', bundle, dDate.value || todayIso());
+            repo.updateCase(caseId, { decreeDate: dDate.value || undefined });
+            showToast('Decree date & PDF saved');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+        },
+      }, 'Save Decree'));
+
       const office = el('input', { className: 'input', placeholder: 'Department / Office Name' });
       const officer = el('input', { className: 'input', placeholder: 'Receiving Officer & Designation' });
       const inward = el('input', { className: 'input', placeholder: 'Inward Number' });
       const dsExp = el('input', { className: 'input', type: 'number', placeholder: 'Service Expenses (Rs)', value: '0' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Decree Date', dDate), field('Office Name', office), field('Receiving Officer', officer), field('Inward Number', inward), field('Expenses (Rs)', dsExp)));
-      panel.appendChild(el('div', { className: 'row-actions' },
-        el('button', { className: 'btn btn-sm', onClick: () => { repo.updateCase(caseId, { decreeDate: dDate.value || undefined }); showToast('Decree date saved'); } }, 'Save Decree Date'),
-        el('button', {
-          className: 'btn btn-primary btn-sm',
-          onClick: () => {
-            if (!office.value.trim()) { showToast('Enter Office Name'); return; }
+      const dsFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'card-title', style: 'margin-top:14px;font-size:14px;' }, 'Add Decree Service (Independent Record)'));
+      panel.appendChild(el('div', { className: 'form-grid' }, field('Office Name', office), field('Receiving Officer', officer), field('Inward Number', inward), field('Expenses (Rs)', dsExp), field('Acknowledgement / Service Proof PDF', dsFile)));
+      panel.appendChild(el('button', {
+        className: 'btn btn-primary btn-sm',
+        onClick: async () => {
+          if (!office.value.trim()) { showToast('Enter Office Name'); return; }
+          try {
+            const proofDocId = await uploadInlineFileToVault(dsFile.files?.[0], 'Decree Service', bundle, todayIso(), inward.value.trim() || undefined);
             repo.addDecreeService(caseId, {
               id: makeId('ds'), caseId, serviceDate: todayIso(), officeName: office.value.trim(),
               receivingOfficer: officer.value.trim(), inwardNumber: inward.value.trim(),
-              expensePaise: rupeesInputToPaise(dsExp.value), createdAt: Date.now(),
+              serviceProofDocId: proofDocId, expensePaise: rupeesInputToPaise(dsExp.value), createdAt: Date.now(),
             });
             showToast('Decree Service recorded');
-          },
-        }, 'Add Decree Service'),
-      ));
-      renderDocSection(panel, 'Decree & Decree Service Proof PDFs', ['Decree', 'Decree Service'], bundle);
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+        },
+      }, 'Add Decree Service'));
+
+      if (bundle.decreeServices.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Date'), el('th', {}, 'Office'), el('th', {}, 'Officer'), el('th', {}, 'Inward No'), el('th', {}, 'Expense'))),
+            el('tbody', {}, ...bundle.decreeServices.map((ds) => el('tr', {}, el('td', {}, ds.serviceDate), el('td', {}, ds.officeName), el('td', {}, ds.receivingOfficer ?? '-'), el('td', {}, ds.inwardNumber ?? '-'), el('td', {}, formatRupeesFromPaise(ds.expensePaise))))),
+          ),
+        ));
+      }
+      renderDocSection(panel, 'Decree & Decree Service Proof PDFs', ['Decree', 'Decree Service'], bundle, { isSubSection: true });
       return;
     }
 
     if (tab === 'darkhast') {
-      panel.appendChild(el('div', { className: 'card-title' }, '14. Darkhast / Execution Management'));
-      panel.appendChild(el('div', { className: 'alert alert-warn' }, 'Safety Rule: App never initiates attachment without an uploaded & verified Court Order.'));
+      panel.appendChild(panelHeader('14. Darkhast / Execution Management', 'Execution application & lawfully authorized Court attachment orders'));
+      panel.appendChild(el('div', { className: 'alert alert-warn' }, 'Safety Rule: Attachment is marked verified ONLY when an authorized Court Attachment Order PDF is uploaded.'));
       const dkNo = el('input', { className: 'input', placeholder: 'Darkhast Number' });
       const dkCourt = el('input', { className: 'input', value: c.courtName });
       const dkStatus = el('input', { className: 'input', placeholder: 'Recovery / Bailiff Status', value: 'Pending Execution' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Darkhast Number', dkNo), field('Execution Court', dkCourt), field('Status', dkStatus)));
+      const dkAppFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      const dkAttachFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' },
+        field('Darkhast Number', dkNo), field('Execution Court', dkCourt), field('Status', dkStatus),
+        field('Execution Application PDF', dkAppFile), field('Court Attachment Order PDF (optional)', dkAttachFile),
+      ));
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
-        onClick: () => {
+        onClick: async () => {
           if (!dkNo.value.trim()) { showToast('Enter Darkhast number'); return; }
-          repo.addExecutionCase(caseId, {
-            id: makeId('dk'), caseId, darkhastNumber: dkNo.value.trim(), filingDate: todayIso(),
-            executionCourt: dkCourt.value.trim(), orderHistory: 'Filed',
-            attachmentOrderVerified: false, recoveryStatus: dkStatus.value.trim(), createdAt: Date.now(),
-          });
-          showToast('Darkhast execution case added');
+          try {
+            const appDocId = await uploadInlineFileToVault(dkAppFile.files?.[0], 'Darkhast', bundle, todayIso(), dkNo.value.trim());
+            const attachDocId = await uploadInlineFileToVault(dkAttachFile.files?.[0], 'Attachment Order', bundle, todayIso(), dkNo.value.trim());
+            repo.addExecutionCase(caseId, {
+              id: makeId('dk'), caseId, darkhastNumber: dkNo.value.trim(), filingDate: todayIso(),
+              executionCourt: dkCourt.value.trim(), applicationDocId: appDocId, orderHistory: 'Filed',
+              attachmentOrderVerified: Boolean(attachDocId), attachmentOrderDocId: attachDocId,
+              recoveryStatus: dkStatus.value.trim(), createdAt: Date.now(),
+            });
+            showToast(attachDocId ? 'Darkhast saved with Verified Court Attachment Order' : 'Darkhast saved');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
         },
       }, 'Add Darkhast'));
-      renderDocSection(panel, 'Darkhast & Court Attachment Orders', ['Darkhast'], bundle);
+
+      if (bundle.executionCases.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Darkhast No'), el('th', {}, 'Filing Date'), el('th', {}, 'Court'), el('th', {}, 'Attachment'), el('th', {}, 'Status'))),
+            el('tbody', {}, ...bundle.executionCases.map((ex) => el('tr', {}, el('td', {}, ex.darkhastNumber), el('td', {}, ex.filingDate), el('td', {}, ex.executionCourt), el('td', {}, ex.attachmentOrderVerified ? 'Verified Order' : 'Not verified'), el('td', {}, ex.recoveryStatus)))),
+          ),
+        ));
+      }
+      renderDocSection(panel, 'Darkhast & Court Attachment Order PDFs', ['Darkhast', 'Attachment Order'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'show_cause') {
-      panel.appendChild(el('div', { className: 'card-title' }, '15. Show Cause Notice'));
+      panel.appendChild(panelHeader('15. Show Cause Notice', 'Track Show Cause Notice, Reply deadline, Service status & Notice/Reply PDFs'));
       const nNo = el('input', { className: 'input', placeholder: 'Notice Number' });
       const nPurp = el('input', { className: 'input', placeholder: 'Purpose (e.g. O21 R22 Show Cause)' });
       const nPer = el('input', { className: 'input', value: c.primaryDefendantName });
+      const nAddr = el('input', { className: 'input', placeholder: 'Address' });
       const nDead = el('input', { className: 'input', type: 'date' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Notice No', nNo), field('Purpose', nPurp), field('Served To', nPer), field('Reply Deadline', nDead)));
+      const nFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' },
+        field('Notice No', nNo), field('Purpose', nPurp), field('Served To', nPer),
+        field('Address', nAddr), field('Reply Deadline', nDead), field('Notice / Reply PDF', nFile),
+      ));
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
-        onClick: () => {
-          if (!nNo.value.trim()) return;
-          repo.addShowCauseNotice(caseId, {
-            id: makeId('sc'), caseId, noticeNumber: nNo.value.trim(), noticeDate: todayIso(),
-            purpose: nPurp.value.trim() || 'Show Cause', servedPersonName: nPer.value.trim(),
-            address: '', replyDeadline: nDead.value || undefined, serviceStatus: 'Issued', expensePaise: 0, createdAt: Date.now(),
-          });
-          showToast('Show Cause Notice added');
+        onClick: async () => {
+          if (!nNo.value.trim()) { showToast('Enter Notice Number'); return; }
+          try {
+            const docId = await uploadInlineFileToVault(nFile.files?.[0], 'Show Cause Notice', bundle, todayIso(), nNo.value.trim());
+            repo.addShowCauseNotice(caseId, {
+              id: makeId('sc'), caseId, noticeNumber: nNo.value.trim(), noticeDate: todayIso(),
+              purpose: nPurp.value.trim() || 'Show Cause', servedPersonName: nPer.value.trim(),
+              address: nAddr.value.trim(), replyDeadline: nDead.value || undefined,
+              replyDocId: docId, serviceStatus: 'Issued', expensePaise: 0, createdAt: Date.now(),
+            });
+            showToast('Show Cause Notice saved');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
         },
       }, 'Add Notice'));
+
+      if (bundle.showCauseNotices.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Notice No'), el('th', {}, 'Date'), el('th', {}, 'Purpose'), el('th', {}, 'Served To'), el('th', {}, 'Deadline'))),
+            el('tbody', {}, ...bundle.showCauseNotices.map((n) => el('tr', {}, el('td', {}, n.noticeNumber), el('td', {}, n.noticeDate), el('td', {}, n.purpose), el('td', {}, n.servedPersonName), el('td', {}, n.replyDeadline ?? '-')))),
+          ),
+        ));
+      }
+      renderDocSection(panel, 'Show Cause Notice, Reply & Receipt PDFs', ['Show Cause Notice', 'Show Cause Reply', 'Expense Receipt'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'garnishee') {
-      panel.appendChild(el('div', { className: 'card-title' }, '16. Garnishee Notice'));
+      panel.appendChild(panelHeader('16. Garnishee Notice', 'Employer/third-party attachment order, recovery authorization & Garnishee PDFs'));
       const gName = el('input', { className: 'input', placeholder: 'Garnishee / Employer Name' });
+      const gAddr = el('input', { className: 'input', placeholder: 'Office Address & Department' });
       const gOrd = el('input', { className: 'input', placeholder: 'Court Order Number' });
       const gAmt = el('input', { className: 'input', type: 'number', placeholder: 'Authorized Recovery (Rs)' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Garnishee / Employer', gName), field('Court Order No', gOrd), field('Court-Authorized Amount (Rs)', gAmt)));
+      const gFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' },
+        field('Garnishee / Employer', gName), field('Office Address', gAddr), field('Court Order No', gOrd),
+        field('Court-Authorized Amount (Rs)', gAmt), field('Garnishee Notice PDF', gFile),
+      ));
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
-        onClick: () => {
-          if (!gName.value.trim()) return;
-          repo.addGarnisheeNotice(caseId, {
-            id: makeId('gn'), caseId, garnisheeName: gName.value.trim(), organization: gName.value.trim(),
-            officeAddress: '', courtOrderNumber: gOrd.value.trim(), authorizedRecoveryPaise: rupeesInputToPaise(gAmt.value),
-            courtStatus: 'Served', createdAt: Date.now(),
-          });
-          showToast('Garnishee Notice saved');
+        onClick: async () => {
+          if (!gName.value.trim()) { showToast('Enter Garnishee / Employer Name'); return; }
+          try {
+            const noticeDocId = await uploadInlineFileToVault(gFile.files?.[0], 'Garnishee Notice', bundle, todayIso(), gOrd.value.trim() || undefined);
+            repo.addGarnisheeNotice(caseId, {
+              id: makeId('gn'), caseId, garnisheeName: gName.value.trim(), organization: gName.value.trim(),
+              officeAddress: gAddr.value.trim(), noticeDocId, courtOrderNumber: gOrd.value.trim(),
+              authorizedRecoveryPaise: rupeesInputToPaise(gAmt.value), courtStatus: 'Served', createdAt: Date.now(),
+            });
+            showToast('Garnishee Notice saved');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
         },
       }, 'Add Garnishee Notice'));
+
+      if (bundle.garnisheeNotices.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Garnishee'), el('th', {}, 'Order No'), el('th', {}, 'Authorized Amt'), el('th', {}, 'Status'))),
+            el('tbody', {}, ...bundle.garnisheeNotices.map((g) => el('tr', {}, el('td', {}, g.garnisheeName), el('td', {}, g.courtOrderNumber || '-'), el('td', {}, formatRupeesFromPaise(g.authorizedRecoveryPaise)), el('td', {}, g.courtStatus)))),
+          ),
+        ));
+      }
+      renderDocSection(panel, 'Garnishee Notice & Reply PDFs', ['Garnishee Notice', 'Garnishee Reply'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'interest') {
-      panel.appendChild(el('div', { className: 'card-title' }, '17. Advanced Court Interest Engine (Rust i128 / Exact BigInt)'));
-      panel.appendChild(el('div', { className: 'alert alert-info' }, 'Original agreement rate (e.g. 18%) and Court-approved rate (e.g. 9%) are strictly separated. O21 R1(4) deposit notice stops interest on satisfied principal.'));
-      const asOfIn = el('input', { className: 'input', type: 'date', value: asOfDate, onChange: (ev: Event) => { asOfDate = (ev.target as HTMLInputElement).value || todayIso(); render(); } });
+      panel.appendChild(panelHeader('17. Advanced Court Interest Engine (Rust i128)', 'Original 18% and Court-approved 9% strictly separated · O21 R1(4) deposit notice stop'));
+      const asOfIn = el('input', {
+        className: 'input', type: 'date', value: asOfDate,
+        onChange: (ev: Event) => { asOfDate = (ev.target as HTMLInputElement).value || todayIso(); renderAll(); },
+      });
       panel.appendChild(el('div', { className: 'form-grid' }, field('As-of Calculation Date', asOfIn)));
 
       const sched = calculateCourtInterestSchedule({ legalCase: c, asOfDate, recoveries: bundle.recoveries });
@@ -570,54 +813,75 @@ export function renderCaseWorkspace(params: {
     }
 
     if (tab === 'recovery') {
-      panel.appendChild(el('div', { className: 'card-title' }, '18. Super Advanced Recovery Engine'));
+      panel.appendChild(panelHeader('18. Super Advanced Recovery Engine', 'Manual entry, Smart PDF Import, audited reversals & supporting proof PDFs'));
       const rDate = el('input', { className: 'input', type: 'date', value: todayIso() });
       const rAmt = el('input', { className: 'input', type: 'number', placeholder: 'Amount (Rs)' });
       const rSrc = el('select', {}, ...(['Salary', 'Property Sale', 'Garnishee', 'Direct Payment', 'Installment', 'Other'] as RecoverySource[]).map((s) => el('option', { value: s }, s)));
       const rRef = el('input', { className: 'input', placeholder: 'Challan / Receipt / UTR Ref' });
       const rNotice = el('input', { className: 'input', type: 'date' });
       const rInCourt = el('select', {}, el('option', { value: 'yes' }, 'Deposited in Court'), el('option', { value: 'no' }, 'Direct to Decree Holder'));
+      const rFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
       panel.appendChild(el('div', { className: 'form-grid' },
         field('Recovery Date', rDate), field('Amount (Rs)', rAmt), field('Source', rSrc),
-        field('Reference No', rRef), field('Payment Notice Date (O21 R1(4))', rNotice), field('Deposit Mode', rInCourt),
+        field('Reference No', rRef), field('Payment Notice Date (O21 R1(4))', rNotice),
+        field('Deposit Mode', rInCourt), field('Supporting PDF / Challan', rFile),
       ));
       panel.appendChild(el('div', { className: 'row-actions' },
         el('button', {
           className: 'btn btn-primary btn-sm',
-          onClick: () => {
+          onClick: async () => {
             const paise = rupeesInputToPaise(rAmt.value);
             if (paise <= 0) { showToast('Enter valid recovery amount'); return; }
-            const alloc = computeRecoveryAllocation(paise, c.courtAwardedCostsPaise ?? 0, summary.pendingCourtInterestPaise ?? 0, c.decreePrincipalPaise ?? c.originalPrincipalPaise);
-            const inCourt = rInCourt.value === 'yes';
-            repo.addRecovery(caseId, {
-              id: makeId('rec'), caseId, clientTxId: makeId('tx-rec'),
-              date: rDate.value, month: rDate.value.slice(0, 7), amountPaise: paise,
-              source: rSrc.value as RecoverySource, referenceNumber: rRef.value.trim() || undefined,
-              depositedInCourt: inCourt, paymentNoticeServiceDate: rNotice.value || undefined,
-              allocatedCostsPaise: alloc.allocatedCostsPaise,
-              allocatedInterestPaise: alloc.allocatedInterestPaise,
-              allocatedPrincipalPaise: alloc.allocatedPrincipalPaise,
-              isReversal: false, createdAt: Date.now(),
-            }, inCourt);
-            showToast('Recovery saved (Auto-allocated Costs -> Interest -> Principal)');
+            try {
+              const supportingDocId = await uploadInlineFileToVault(rFile.files?.[0], 'Recovery Proof', bundle, rDate.value, rRef.value.trim() || undefined);
+              const alloc = computeRecoveryAllocation(paise, c.courtAwardedCostsPaise ?? 0, summary.pendingCourtInterestPaise ?? 0, c.decreePrincipalPaise ?? c.originalPrincipalPaise);
+              const inCourt = rInCourt.value === 'yes';
+              repo.addRecovery(caseId, {
+                id: makeId('rec'), caseId, clientTxId: makeId('tx-rec'),
+                date: rDate.value, month: rDate.value.slice(0, 7), amountPaise: paise,
+                source: rSrc.value as RecoverySource, referenceNumber: rRef.value.trim() || undefined,
+                depositedInCourt: inCourt, paymentNoticeServiceDate: rNotice.value || undefined,
+                supportingDocId,
+                allocatedCostsPaise: alloc.allocatedCostsPaise,
+                allocatedInterestPaise: alloc.allocatedInterestPaise,
+                allocatedPrincipalPaise: alloc.allocatedPrincipalPaise,
+                isReversal: false, createdAt: Date.now(),
+              }, inCourt);
+              showToast('Recovery saved (Auto-allocated Costs -> Interest -> Principal)');
+            } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
           },
         }, 'Add Recovery'),
         el('button', {
           className: 'btn btn-sm',
-          onClick: () => openSmartPdfImportModal({ repo, targetCase: c, onClose: () => {}, onCaseCreated: () => render() }),
+          onClick: () => openSmartPdfImportModal({ repo, targetCase: c, onClose: () => {}, onCaseCreated: () => renderAll() }),
         }, 'Smart PDF Import'),
       ));
       panel.appendChild(el('div', { className: 'table-wrap' },
         el('table', {},
-          el('thead', {}, el('tr', {}, el('th', {}, 'Date'), el('th', {}, 'Source'), el('th', {}, 'Amount'), el('th', {}, 'Ref'), el('th', {}, 'Mode'))),
-          el('tbody', {}, ...bundle.recoveries.map((r) => el('tr', {}, el('td', {}, r.date), el('td', {}, r.source), el('td', {}, formatRupeesFromPaise(r.amountPaise)), el('td', {}, r.referenceNumber ?? '-'), el('td', {}, r.depositedInCourt ? 'Court Deposit' : 'Direct')))),
+          el('thead', {}, el('tr', {}, el('th', {}, 'Date'), el('th', {}, 'Source'), el('th', {}, 'Amount'), el('th', {}, 'Ref'), el('th', {}, 'Audit'))),
+          el('tbody', {}, ...bundle.recoveries.map((r) => el('tr', {},
+            el('td', {}, r.date), el('td', {}, r.source), el('td', {}, formatRupeesFromPaise(r.amountPaise)),
+            el('td', {}, r.referenceNumber ?? '-'),
+            el('td', {}, r.isReversal
+              ? 'REVERSAL'
+              : el('button', {
+                className: 'btn btn-danger btn-sm',
+                onClick: () => {
+                  try {
+                    repo.reverseRecovery(caseId, r.id, 'Audited recovery correction', makeId('tx-rev-rec'));
+                    showToast('Audited recovery reversal posted');
+                  } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+                },
+              }, 'Reverse')),
+          ))),
         ),
       ));
+      renderDocSection(panel, 'Recovery Proof & Challan PDFs', ['Recovery Proof', 'Court Deposit Challan'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'court_balance') {
-      panel.appendChild(el('div', { className: 'card-title' }, '18. Court Deposit & Withdrawal Balance (Anti-Double-Count)'));
+      panel.appendChild(panelHeader('18. Court Deposit & Withdrawal Balance', 'Anti-double-count guard · Partial/Full withdrawal tracking & voucher PDFs'));
       const dep = summary.courtDepositedPaise ?? 0;
       const wd = summary.withdrawnPaise ?? 0;
       const pct = dep > 0 ? Math.min(100, Math.round((wd / dep) * 100)) : 0;
@@ -637,28 +901,41 @@ export function renderCaseWorkspace(params: {
         ));
         const wdAmt = el('input', { className: 'input', type: 'number', placeholder: 'Withdrawal Amount (Rs)' });
         const wdRef = el('input', { className: 'input', placeholder: 'Court Voucher / Cheque Ref' });
-        panel.appendChild(el('div', { className: 'form-grid' }, field('Target Court Deposit', depSel), field('Withdraw Amount (Rs)', wdAmt), field('Voucher Ref', wdRef)));
+        const wdFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+        panel.appendChild(el('div', { className: 'form-grid' }, field('Target Court Deposit', depSel), field('Withdraw Amount (Rs)', wdAmt), field('Voucher Ref', wdRef), field('Withdrawal Voucher PDF', wdFile)));
         panel.appendChild(el('button', {
           className: 'btn btn-success btn-sm',
-          onClick: () => {
+          onClick: async () => {
             try {
+              const supportingDocId = await uploadInlineFileToVault(wdFile.files?.[0], 'Withdrawal Voucher', bundle, todayIso(), wdRef.value.trim() || undefined);
               repo.addWithdrawal(caseId, {
                 id: makeId('wd'), caseId, depositId: depSel.value, clientTxId: makeId('tx-wd'),
                 withdrawalDate: todayIso(), amountPaise: rupeesInputToPaise(wdAmt.value),
-                referenceNumber: wdRef.value.trim() || undefined, isReversal: false, createdAt: Date.now(),
+                referenceNumber: wdRef.value.trim() || undefined, supportingDocId, isReversal: false, createdAt: Date.now(),
               });
               showToast('Withdrawal recorded (Total Recovery not double-counted)');
             } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
           },
         }, 'Record Partial / Full Withdrawal'));
+
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Deposit Date'), el('th', {}, 'Ref'), el('th', {}, 'Deposited'), el('th', {}, 'Withdrawn'), el('th', {}, 'Pending'))),
+            el('tbody', {}, ...bundle.courtDeposits.map((d) => {
+              const wSum = bundle.withdrawals.filter((w) => w.depositId === d.id).reduce((s, w) => s + w.amountPaise, 0);
+              return el('tr', {}, el('td', {}, d.depositDate), el('td', {}, d.referenceNumber ?? d.id), el('td', {}, formatRupeesFromPaise(d.depositedPaise)), el('td', {}, formatRupeesFromPaise(wSum)), el('td', {}, formatRupeesFromPaise(Math.max(0, d.depositedPaise - wSum))));
+            })),
+          ),
+        ));
       } else {
         panel.appendChild(el('div', { className: 'alert alert-info' }, 'No Court Deposits yet. Add a Recovery with "Deposited in Court" first.'));
       }
+      renderDocSection(panel, 'Court Deposit Challans & Withdrawal Vouchers', ['Court Deposit Challan', 'Withdrawal Voucher'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'expenses') {
-      panel.appendChild(el('div', { className: 'card-title' }, '19. Court Expenses (Actual vs Court-Awarded Costs Separate)'));
+      panel.appendChild(panelHeader('19. Court Expenses', 'Actual expenses vs Court-awarded recoverable costs + Receipt PDF/Photo uploads'));
       const expCat = el('select', {}, ...([
         'Advocate fee', 'Summons fee', 'Bailiff visit expenditure', 'Decree charges',
         'Certified copy fee', 'Darkhast expenses', 'Court fees', 'Notice/postage',
@@ -666,19 +943,23 @@ export function renderCaseWorkspace(params: {
       ] as ExpenseCategory[]).map((k) => el('option', { value: k }, k)));
       const expAmt = el('input', { className: 'input', type: 'number', placeholder: 'Expense Amount (Rs)' });
       const expNotes = el('input', { className: 'input', placeholder: 'Notes' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Category', expCat), field('Amount (Rs)', expAmt), field('Notes', expNotes)));
+      const expFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' }, field('Category', expCat), field('Amount (Rs)', expAmt), field('Notes', expNotes), field('Receipt PDF / Photo', expFile)));
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
-        onClick: () => {
+        onClick: async () => {
           const p = rupeesInputToPaise(expAmt.value);
-          if (p <= 0) return;
-          repo.addExpense(caseId, {
-            id: makeId('exp'), caseId, clientTxId: makeId('tx-exp'),
-            category: expCat.value as ExpenseCategory, sourceModule: 'manual_expense',
-            date: todayIso(), amountPaise: p, courtRecoverable: false, notes: expNotes.value.trim(),
-            isReversal: false, createdAt: Date.now(),
-          });
-          showToast('Expense added');
+          if (p <= 0) { showToast('Enter valid expense amount'); return; }
+          try {
+            const receiptDocId = await uploadInlineFileToVault(expFile.files?.[0], 'Expense Receipt', bundle, todayIso());
+            repo.addExpense(caseId, {
+              id: makeId('exp'), caseId, clientTxId: makeId('tx-exp'),
+              category: expCat.value as ExpenseCategory, sourceModule: 'manual_expense',
+              date: todayIso(), amountPaise: p, courtRecoverable: false, receiptDocId, notes: expNotes.value.trim(),
+              isReversal: false, createdAt: Date.now(),
+            });
+            showToast('Expense added');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
         },
       }, 'Add Expense'));
       panel.appendChild(el('div', { className: 'kv-grid' }, kv('Total Actual Expenses', formatRupeesFromPaise(summary.actualExpensesPaise)), kv('Court-Awarded Recoverable Costs', formatRupeesFromPaise(summary.courtAwardedCostsPaise))));
@@ -688,24 +969,29 @@ export function renderCaseWorkspace(params: {
           el('tbody', {}, ...bundle.expenses.map((e) => el('tr', {}, el('td', {}, e.date), el('td', {}, e.category), el('td', {}, e.sourceModule), el('td', {}, formatRupeesFromPaise(e.amountPaise))))),
         ),
       ));
+      renderDocSection(panel, 'Expense Receipts (PDF / Photo)', ['Expense Receipt'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'hearings') {
-      panel.appendChild(el('div', { className: 'card-title' }, '20. Hearing Notification System (10:00 AM / 4:00 PM / 6:00 PM Day Before)'));
+      panel.appendChild(panelHeader('20. Hearing Notification System', '10:00 AM / 4:00 PM / 6:00 PM day-before alerts · Court Order PDF uploads'));
       const hDate = el('input', { className: 'input', type: 'date', value: c.nextHearingDate ?? todayIso() });
       const hPurp = el('input', { className: 'input', placeholder: 'Purpose / Required Documents' });
       const hNotes = el('input', { className: 'input', placeholder: 'Hearing Notes' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Hearing Date', hDate), field('Purpose / Required Docs', hPurp), field('Notes', hNotes)));
+      const hFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' }, field('Hearing Date', hDate), field('Purpose / Required Docs', hPurp), field('Notes', hNotes), field('Court Order PDF (optional)', hFile)));
       panel.appendChild(el('div', { className: 'row-actions' },
         el('button', {
           className: 'btn btn-primary btn-sm',
-          onClick: () => {
-            repo.upsertHearing(caseId, {
-              id: makeId('hr'), caseId, hearingDate: hDate.value, purpose: hPurp.value.trim(),
-              status: 'Scheduled', notes: hNotes.value.trim(), remindersScheduled: true, updatedAt: Date.now(),
-            });
-            showToast('Hearing scheduled with 10 AM / 4 PM / 6 PM day-before reminders');
+          onClick: async () => {
+            try {
+              const orderDocId = await uploadInlineFileToVault(hFile.files?.[0], 'Court Order', bundle, hDate.value);
+              repo.upsertHearing(caseId, {
+                id: makeId('hr'), caseId, hearingDate: hDate.value, purpose: hPurp.value.trim(),
+                status: 'Scheduled', orderDocId, notes: hNotes.value.trim(), remindersScheduled: true, updatedAt: Date.now(),
+              });
+              showToast('Hearing scheduled with 10 AM / 4 PM / 6 PM day-before reminders');
+            } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
           },
         }, 'Add Hearing'),
       ));
@@ -717,19 +1003,21 @@ export function renderCaseWorkspace(params: {
             el('td', {}, h.status),
             el('td', {}, h.purpose ?? '-'),
             el('td', {},
-              el('div', { style: 'display:flex;gap:4px;flex-wrap:wrap;' },
+              el('div', { className: 'doc-actions' },
                 el('button', { className: 'btn btn-sm', onClick: () => { repo.upsertHearing(caseId, { ...h, status: 'Completed', remindersScheduled: false, updatedAt: Date.now() }); showToast('Marked Completed'); } }, 'Completed'),
                 el('button', { className: 'btn btn-sm', onClick: () => { repo.upsertHearing(caseId, { ...h, status: 'Adjourned', remindersScheduled: false, updatedAt: Date.now() }); showToast('Marked Adjourned & old reminder cancelled'); } }, 'Adjourned'),
+                el('button', { className: 'btn btn-sm', onClick: () => { repo.upsertHearing(caseId, { ...h, status: 'Scheduled', remindersScheduled: true, updatedAt: Date.now() }); showToast('Reminder rescheduled (10/4/6)'); } }, 'Reschedule'),
               ),
             ),
           ))),
         ),
       ));
+      renderDocSection(panel, 'Hearing Court Order PDFs', ['Court Order'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 
     if (tab === 'link_borrower') {
-      panel.appendChild(el('div', { className: 'card-title' }, 'Link Borrower Reference (Optional — Standalone Safe)'));
+      panel.appendChild(panelHeader('Link Borrower Reference', 'Optional standalone reference to borrower ledger'));
       const bRef = el('input', { className: 'input', value: c.linkedBorrowerId ?? '', placeholder: 'External Borrower ID / Reference' });
       panel.appendChild(el('div', { className: 'form-grid' }, field('Borrower Reference ID', bRef)));
       panel.appendChild(el('button', { className: 'btn btn-primary btn-sm', onClick: () => { repo.updateCase(caseId, { linkedBorrowerId: bRef.value.trim() || undefined }); showToast('Borrower reference saved'); } }, 'Save Link'));
@@ -737,20 +1025,46 @@ export function renderCaseWorkspace(params: {
     }
 
     if (tab === 'settings') {
-      panel.appendChild(el('div', { className: 'card-title' }, '21. Appeal & Stay + Case Settings + Immutable Audit Log'));
+      panel.appendChild(panelHeader('21. Appeal & Stay + Immutable Audit Log', 'Stay activates ONLY when a verified Stay Order PDF is uploaded'));
       const apNo = el('input', { className: 'input', placeholder: 'Appeal Number' });
       const apCourt = el('input', { className: 'input', placeholder: 'Appeal Court (e.g. Bombay High Court)' });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Appeal Number', apNo), field('Appeal Court', apCourt)));
+      const apScope = el('input', { className: 'input', placeholder: 'Stay Scope (if stay granted)' });
+      const apExp = el('input', { className: 'input', type: 'date' });
+      const apStayPdf = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      panel.appendChild(el('div', { className: 'form-grid' },
+        field('Appeal Number', apNo), field('Appeal Court', apCourt),
+        field('Stay Scope', apScope), field('Stay Expiry Date', apExp),
+        field('Stay Order PDF (required to activate Stay)', apStayPdf),
+      ));
       panel.appendChild(el('button', {
-        className: 'btn btn-sm',
-        onClick: () => {
-          if (!apNo.value.trim()) return;
-          repo.addAppeal(caseId, { id: makeId('ap'), caseId, appealNumber: apNo.value.trim(), filingDate: todayIso(), appealCourt: apCourt.value.trim() || 'Appellate Court', hearingDates: [], stayOrderUploaded: false, createdAt: Date.now() });
-          showToast('Appeal recorded (Stay remains INACTIVE until Stay Order PDF is verified)');
+        className: 'btn btn-primary btn-sm',
+        onClick: async () => {
+          if (!apNo.value.trim()) { showToast('Enter Appeal Number'); return; }
+          try {
+            const stayDocId = await uploadInlineFileToVault(apStayPdf.files?.[0], 'Stay Order', bundle, todayIso(), apNo.value.trim());
+            repo.addAppeal(caseId, {
+              id: makeId('ap'), caseId, appealNumber: apNo.value.trim(), filingDate: todayIso(),
+              appealCourt: apCourt.value.trim() || 'Appellate Court', hearingDates: [],
+              stayOrderUploaded: Boolean(stayDocId), stayOrderDocId: stayDocId,
+              stayScope: apScope.value.trim() || undefined, stayExpiryDate: apExp.value || undefined,
+              createdAt: Date.now(),
+            });
+            showToast(stayDocId ? 'Appeal saved & STAY ACTIVATED via verified Stay Order PDF' : 'Appeal recorded (Stay INACTIVE until Stay Order PDF uploaded)');
+          } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
         },
-      }, 'Record Appeal (No Auto-Stay)'));
+      }, 'Save Appeal / Stay Order'));
 
-      panel.appendChild(el('div', { className: 'card-title', style: 'margin-top:14px;' }, `Immutable Audit Trail (${bundle.auditLogs.length})`));
+      if (bundle.appeals.length > 0) {
+        panel.appendChild(el('div', { className: 'table-wrap' },
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, 'Appeal No'), el('th', {}, 'Court'), el('th', {}, 'Stay Status'), el('th', {}, 'Expiry'))),
+            el('tbody', {}, ...bundle.appeals.map((a) => el('tr', {}, el('td', {}, a.appealNumber), el('td', {}, a.appealCourt), el('td', {}, a.stayOrderUploaded ? 'STAY ACTIVE' : 'No Stay'), el('td', {}, a.stayExpiryDate ?? '-')))),
+          ),
+        ));
+      }
+      renderDocSection(panel, 'Appeal & Stay Order PDFs', ['Stay Order'], bundle, { isSubSection: true, showSmartReimport: false });
+
+      panel.appendChild(el('div', { className: 'card-title', style: 'margin-top:14px;font-size:14px;' }, `Immutable Audit Trail (${bundle.auditLogs.length})`));
       panel.appendChild(el('div', { className: 'table-wrap' },
         el('table', {},
           el('thead', {}, el('tr', {}, el('th', {}, 'Time'), el('th', {}, 'Action'), el('th', {}, 'Details'))),
@@ -762,12 +1076,8 @@ export function renderCaseWorkspace(params: {
     }
   }
 
-  function field(label: string, control: HTMLElement): HTMLElement {
-    return el('div', { className: 'field' }, el('label', {}, label), control);
-  }
-
-  const unsub = repo.subscribe(caseId, render);
-  render();
+  const unsub = repo.subscribe(caseId, renderAll);
+  renderAll();
   return () => {
     unsub();
     repo.cleanupScopeListeners(caseId);
