@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": false,
+    "outDir": ".build-test",
+    "rootDir": "src-ts"
+  },
+  "include": ["src-ts/**/*.ts"]
+}

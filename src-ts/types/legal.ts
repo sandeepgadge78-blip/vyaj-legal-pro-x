@@ -1,0 +1,285 @@
+export type CaseCategory = 'Pending' | 'Decreed' | 'Execution' | 'Closed';
+
+export type FieldConfidence = 'high' | 'check' | 'not_verified';
+
+export type DepositStatus =
+  | 'Not verified'
+  | 'Pending in Court'
+  | 'Partially Withdrawn'
+  | 'Fully Withdrawn'
+  | 'Invalid';
+
+export type ServiceResult = 'Served' | 'Pending' | 'Refused' | 'Not Found';
+
+export type RecoverySource =
+  | 'Salary'
+  | 'Property Sale'
+  | 'Garnishee'
+  | 'Direct Payment'
+  | 'Installment'
+  | 'Other';
+
+export type ExpenseCategory =
+  | 'Advocate fee'
+  | 'Summons fee'
+  | 'Bailiff visit expenditure'
+  | 'Decree charges'
+  | 'Certified copy fee'
+  | 'Darkhast expenses'
+  | 'Court fees'
+  | 'Notice/postage'
+  | 'Printing'
+  | 'Travel'
+  | 'Other lawful expenses';
+
+export type DocumentCategory =
+  | 'Vachan Chitthi'
+  | 'Form No. 10'
+  | 'Plaint'
+  | 'Amended Plaint'
+  | 'Identity Proof'
+  | 'Job ID'
+  | 'Salary Slip'
+  | 'Employer Profile'
+  | 'Bank Documents'
+  | 'Affidavit'
+  | 'Summons'
+  | 'Bailiff Report'
+  | 'Judgment'
+  | 'Decree'
+  | 'Decree Service'
+  | 'Darkhast'
+  | 'Show Cause Notice'
+  | 'Garnishee Notice'
+  | 'Stay Order'
+  | 'Recovery Proof'
+  | 'Other Documents';
+
+export interface PartyRecord {
+  id: string;
+  role: 'plaintiff' | 'defendant';
+  name: string;
+  homeAddress?: string;
+  officeAddress?: string;
+  occupation?: string;
+  phone?: string;
+  employerName?: string;
+  department?: string;
+}
+
+export interface RateSegment {
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  rateBps: number;   // 9% = 900, 18% = 1800
+  stage: 'pre_suit' | 'pendente_lite' | 'post_decree' | 'order_modified';
+  orderRef?: string;
+}
+
+export interface LegalCase {
+  id: string;
+  uid: string;
+  caseNumber: string;
+  cnr: string;
+  caseType: string;
+  category: CaseCategory;
+  courtName: string;
+  courtroom?: string;
+  judgeName?: string;
+  jurisdiction?: string;
+  filingDate: string;
+  registrationDate?: string;
+  plaintiffs: PartyRecord[];
+  defendants: PartyRecord[];
+  primaryDefendantName: string;
+  linkedBorrowerId?: string;
+  // Financial anchors in exact paise (integer)
+  originalLoanDate?: string;
+  originalPrincipalPaise: number;
+  originalInterestBps: number;       // e.g. 1800 = 18%
+  claimAmountPaise: number;
+  claimCalculationDate?: string;
+  judgmentDate?: string;
+  decreeDate?: string;
+  decreePrincipalPaise?: number;     // Court adjudged principal
+  courtInterestBps?: number;         // e.g. 900 = 9%
+  courtInterestStartDate?: string;
+  courtInterestEndDate?: string;
+  interestBasis?: 'principal_adjudged' | 'decreetal_amount';
+  paymentPeriodDays?: number;
+  courtAwardedCostsPaise?: number;
+  // Appeal & Stay (never assumed automatically)
+  hasAppeal: boolean;
+  stayActive: boolean;
+  stayOrderDocId?: string;
+  stayScope?: string;
+  stayExpiryDate?: string;
+  nextHearingDate?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VaultDocumentMeta {
+  id: string;
+  caseId: string;
+  category: DocumentCategory;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  sha256: string;          // Plaintext SHA-256 for duplicate & integrity verification
+  version: number;
+  supersedesDocId?: string;
+  documentDate?: string;
+  documentNumber?: string;
+  exhibitNumber?: string;
+  pageCount?: number;
+  storageBackend: 'opfs' | 'indexeddb';
+  ivBase64: string;
+  wrappedDekBase64: string;
+  wrappedDekIvBase64: string;
+  driveFileId?: string;
+  driveSyncedAt?: number;
+  uploadedAt: number;
+}
+
+export interface FeePaymentRecord {
+  id: string;
+  caseId: string;
+  advocateId: string;
+  clientTxId: string;
+  feeType: 'Advance' | 'Hearing' | 'Drafting' | 'Darkhast' | 'Other';
+  amountPaise: number; // Negative only if isReversal=true
+  date: string;
+  receiptDocId?: string;
+  isReversal: boolean;
+  reversesId?: string;
+  reversalReason?: string;
+  createdAt: number;
+}
+
+export interface RecoveryRecord {
+  id: string;
+  caseId: string;
+  clientTxId: string;
+  date: string;
+  month: string; // YYYY-MM
+  amountPaise: number;
+  source: RecoverySource;
+  payerDetails?: string;
+  referenceNumber?: string;
+  depositedInCourt: boolean;
+  courtDepositId?: string;
+  paymentNoticeServiceDate?: string; // CPC O21 R1(4) interest stop anchor
+  supportingDocId?: string;
+  allocatedCostsPaise: number;
+  allocatedInterestPaise: number;
+  allocatedPrincipalPaise: number;
+  notes?: string;
+  isReversal: boolean;
+  reversesId?: string;
+  createdAt: number;
+}
+
+export interface CourtDepositRecord {
+  id: string;
+  caseId: string;
+  clientTxId: string;
+  recoveryId?: string;
+  depositDate: string;
+  noticeServiceDate?: string;
+  depositedPaise: number;
+  referenceNumber?: string;
+  supportingDocId?: string;
+  createdAt: number;
+}
+
+export interface WithdrawalRecord {
+  id: string;
+  caseId: string;
+  depositId: string;
+  clientTxId: string;
+  withdrawalDate: string;
+  amountPaise: number;
+  referenceNumber?: string;
+  supportingDocId?: string;
+  isReversal: boolean;
+  reversesId?: string;
+  createdAt: number;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  caseId: string;
+  clientTxId: string;
+  category: ExpenseCategory;
+  sourceModule: string;
+  date: string;
+  amountPaise: number;
+  courtRecoverable: boolean;
+  receiptDocId?: string;
+  notes?: string;
+  isReversal: boolean;
+  reversesId?: string;
+  createdAt: number;
+}
+
+export interface HearingRecord {
+  id: string;
+  caseId: string;
+  hearingDate: string; // YYYY-MM-DD
+  purpose?: string;
+  status: 'Scheduled' | 'Completed' | 'Adjourned';
+  nextHearingDate?: string;
+  orderDocId?: string;
+  notes?: string;
+  requiredDocuments?: string[];
+  remindersScheduled: boolean; // 10 AM / 4 PM / 6 PM day before
+  updatedAt: number;
+}
+
+export interface CaseFinancialSummary {
+  originalPrincipalPaise: number;
+  claimAmountPaise: number;
+  decreePrincipalPaise: number | null;
+  originalInterestBps: number;
+  courtInterestBps: number | null;
+  pendingCourtInterestPaise: number | null; // null => UI renders "Not verified"
+  totalRecoverablePaise: number | null;
+  totalRecoveryPaise: number | null;
+  courtDepositedPaise: number | null;
+  withdrawnPaise: number | null;
+  pendingInCourtPaise: number | null;
+  courtDepositStatus: DepositStatus;
+  advocateFeeAgreedPaise: number | null;
+  advocateFeePaidPaise: number | null;
+  advocateFeePendingPaise: number | null;
+  actualExpensesPaise: number;
+  courtAwardedCostsPaise: number | null;
+  darkhastDaysRemaining: number | null;
+  requiresOrder21Rule22ShowCause: boolean;
+  hasVerifiedPaymentRecords: boolean;
+}
+
+export interface ExtractedField<T = string> {
+  value: T;
+  confidence: FieldConfidence;
+  sourcePage: number;
+  snippet: string;
+}
+
+export interface PdfImportDraft {
+  draftId: string;
+  docSha256: string;
+  documentType: 'Plaint' | 'Judgment' | 'Decree' | 'Recovery' | 'SalarySlip' | 'Unknown';
+  fields: Record<string, ExtractedField<string>>;
+  recoveryRows?: Array<{
+    date: string;
+    month: string;
+    amountPaise: number;
+    reference: string;
+    sourcePage: number;
+    selected: boolean;
+    warnings: string[];
+  }>;
+  warnings: string[];
+  createdAt: number;
+}

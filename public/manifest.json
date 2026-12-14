@@ -1,0 +1,10 @@
+{
+  "name": "VYAJ LEGAL PRO X",
+  "short_name": "Vyaj Legal",
+  "description": "Civil Court Cases, Smart PDF Import, Exact Rust WASM Interest & Recovery Ledger",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "orientation": "portrait"
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+target/
+.firebase/
+*.log
+.env
+.env.local
+.build-test/

@@ -1,0 +1,5 @@
+@page { size: A4 portrait; margin: 14mm; }
+body { background: #fff !important; color: #000 !important; font-size: 11pt; }
+.topbar, .action-grid, .tabs, .menu-21-grid, .no-print, .btn { display: none !important; }
+.card, .stat-card, .kv-item { background: #fff !important; border: 1px solid #444 !important; color: #000 !important; break-inside: avoid; }
+th { background: #eee !important; color: #000 !important; }

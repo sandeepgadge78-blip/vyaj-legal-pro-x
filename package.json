@@ -1,0 +1,25 @@
+{
+  "name": "vyaj-legal-pro-x",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "cargo build --manifest-path crates/legal-engine/Cargo.toml --target wasm32-unknown-unknown --release && cp ${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/legal_engine.wasm public/wasm/legal_engine.wasm",
+    "test:rust": "cargo test --manifest-path crates/legal-engine/Cargo.toml",
+    "typecheck": "tsc --noEmit",
+    "check:arch": "node scripts/check-architecture.mjs",
+    "test:engine": "rm -rf .build-test && tsc -p tsconfig.test.json && node --test tests/legal-engine-parity.test.mjs tests/pdf-import-and-repo.test.mjs tests/reports-calendar-backup.test.mjs tests/nav-and-pdf-worker.test.mjs && rm -rf .build-test",
+    "verify": "npm run test:rust && npm run typecheck && npm run check:arch && npm run test:engine && npm run build && npm run check:perf",
+    "dev": "vite",
+    "build": "vite build",
+    "check:perf": "node scripts/perf-budget.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^7.0.0"
+  }
+}
