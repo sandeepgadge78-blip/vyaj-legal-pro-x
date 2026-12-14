@@ -209,3 +209,67 @@ test('LegalCaseRepository enforces idempotency, audited reversals, stay guard, a
   repo.cleanupScopeListeners('c1');
   assert.equal(repo.getActiveListenerCount(), 0);
 });
+
+test('Real Bombay City Civil Court multi-line Judgment extracts full Suit No, Versus parties, 18% vs 9% & ORDER block', async () => {
+  await initLegalWasm(wasmBytes);
+  const page1 = [
+    'IN THE BOMBAY CITY CIVIL COURT AT MUMBAI',
+    'SUMMARY SUIT NO. 847 OF 2024',
+    '(CNR NO. MHCC010145222024)',
+    'Shri Sandeep R. Gadge',
+    'Age: 33 years, Occ: Business, R/at Kurla West, Mumbai 400070',
+    '... Plaintiff',
+    'Versus',
+    'Shri Shashikant D. Ghadigaonkar',
+    'Age: 45 years, Occ: Service, Residing at Ghatkopar, Mumbai',
+    'Office at: BMC Water Department, Kurla, Mumbai',
+    '... Defendant',
+    'Mr. M. S. Kulkarni, Advocate for the Plaintiff',
+    'Date of Institution: 15th day of March, 2024',
+  ].join('\n');
+
+  const page2 = [
+    'CORAM : K. A. BHENDWADE',
+    'JUDGMENT',
+    '1. The plaintiff filed this suit for recovery of a total sum of Rs. 2,94,090/-.',
+    '2. The plaintiff advanced a hand loan of Rs. 2,80,000/- on Promissory Note dated 10/01/2023 carrying interest @ 18% p.a. (Exh. 12).',
+    '3. Legal Notice dated 01/02/2024 was sent by RPAD.',
+    'O R D E R',
+    '1. Summary Suit No. 847 of 2024 is hereby decreed with costs.',
+    '2. The defendant do pay to the plaintiff a sum of Rs. 2,94,090/- along with future interest at the rate of 9% per annum on the principal sum of Rs. 2,80,000/- from the date of filing till realization within 60 days.',
+    'Dated this 23rd day of November, 2026',
+    '(K. A. BHENDWADE)',
+    'Judge, City Civil Court, Mumbai',
+  ].join('\n');
+
+  const draft = await buildPdfImportDraft({
+    pages: [
+      { pageNumber: 1, text: page1, usedOcr: false },
+      { pageNumber: 2, text: page2, usedOcr: false },
+    ],
+    rawPdfBytes: new TextEncoder().encode(page1 + page2),
+  });
+
+  assert.equal(draft.documentType, 'Judgment');
+  assert.equal(draft.fields.caseNumber?.value, 'SUMMARY SUIT NO. 847 OF 2024');
+  assert.equal(draft.fields.caseType?.value, 'Summary Suit');
+  assert.equal(draft.fields.cnr?.value, 'MHCC010145222024');
+  assert.equal(draft.fields.courtName?.value, 'BOMBAY CITY CIVIL COURT AT MUMBAI');
+  assert.equal(draft.fields.filingDate?.value, '2024-03-15');
+  assert.equal(draft.fields.judgeName?.value, 'K. A. BHENDWADE');
+  assert.equal(draft.fields.plaintiffName?.value, 'Shri Sandeep R. Gadge');
+  assert.equal(draft.fields.defendantName?.value, 'Shri Shashikant D. Ghadigaonkar');
+  assert.ok(draft.fields.defendantOfficeAddress?.value.includes('BMC Water Department'));
+  assert.equal(draft.fields.advocateName?.value, 'M. S. Kulkarni');
+  assert.equal(draft.fields.loanDate?.value, '2023-01-10');
+  assert.equal(draft.fields.originalPrincipal?.value, '2,80,000');
+  assert.equal(draft.fields.agreementInterestRate?.value, '18%');
+  assert.equal(draft.fields.claimedAmount?.value, '2,94,090');
+  assert.equal(draft.fields.judgmentDate?.value, '2026-11-23');
+  assert.equal(draft.fields.decreePrincipal?.value, '2,80,000');
+  assert.equal(draft.fields.courtInterestRate?.value, '9%');
+  assert.equal(draft.fields.paymentPeriod?.value, '60 days');
+  assert.equal(draft.fields.noticeDate?.value, '2024-02-01');
+  assert.ok(draft.fields.exhibitNumbers?.value.includes('Exh. 12'));
+  assert.equal(draft.warnings.length, 0);
+});

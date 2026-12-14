@@ -51,11 +51,35 @@ const MONTH_MAP: Record<string, number> = {
   dec: 12, december: 12,
 };
 
+const CNR_COURT_PREFIX: Record<string, string> = {
+  MHCC01: 'Bombay City Civil Court, Mumbai',
+  MHCC02: 'Bombay City Civil Court (Dindoshi), Mumbai',
+  MHSC01: 'Court of Small Causes, Mumbai',
+  MHSC02: 'Court of Small Causes (Bandra), Mumbai',
+  MHHC01: 'High Court of Judicature at Bombay',
+  MHTH01: 'District and Sessions Court, Thane',
+  MHPU01: 'District and Sessions Court, Pune',
+};
+
+const DATE_TOKEN_RE = String.raw`(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:day\s+of\s+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+\d{4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})`;
+
+export function normalizeLegalText(raw: string): string {
+  const devanagariDigits = '०१२३४५६७८९';
+  let out = raw.replace(/[०-९]/g, (ch) => String(devanagariDigits.indexOf(ch)));
+  out = out
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/\r\n?/g, '\n');
+  return out;
+}
+
 /**
- * Normalizes Indian / ISO / text dates to YYYY-MM-DD and validates via Rust WASM calendar.
+ * Normalizes Indian / ISO / English ordinal legal dates to YYYY-MM-DD and validates via Rust WASM.
  */
 export function normalizeIndianDate(raw: string): { iso: string | null; warning?: string } {
-  const s = raw.trim().replace(/\s+/g, ' ');
+  const s = normalizeLegalText(raw).trim().replace(/\s+/g, ' ');
+
   // YYYY-MM-DD
   let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s);
   if (m) {
@@ -63,15 +87,17 @@ export function normalizeIndianDate(raw: string): { iso: string | null; warning?
     if (!isValidDate(y, mo, d)) return { iso: null, warning: `Invalid date detected: ${raw}` };
     return { iso: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
   }
-  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
+
+  // DD/MM/YYYY or DD.MM.YYYY or DD-MM-YYYY
   m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s);
   if (m) {
     const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
     if (!isValidDate(y, mo, d)) return { iso: null, warning: `Invalid date detected: ${raw}` };
     return { iso: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
   }
-  // DD Mon YYYY (e.g. 23 Nov 2026)
-  m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+),?\s+(\d{4})$/.exec(s);
+
+  // "23rd day of November, 2026" or "23rd November, 2026" or "23 Nov 2026"
+  m = /^(\d{1,2})(?:st|nd|rd|th)?\s+(?:day\s+of\s+)?([A-Za-z]+),?\s+(\d{4})$/i.exec(s);
   if (m) {
     const d = Number(m[1]);
     const mo = MONTH_MAP[(m[2] ?? '').toLowerCase()] ?? 0;
@@ -79,14 +105,25 @@ export function normalizeIndianDate(raw: string): { iso: string | null; warning?
     if (!isValidDate(y, mo, d)) return { iso: null, warning: `Invalid date detected: ${raw}` };
     return { iso: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
   }
+
+  // "November 23, 2026"
+  m = /^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i.exec(s);
+  if (m) {
+    const mo = MONTH_MAP[(m[1] ?? '').toLowerCase()] ?? 0;
+    const d = Number(m[2]);
+    const y = Number(m[3]);
+    if (!isValidDate(y, mo, d)) return { iso: null, warning: `Invalid date detected: ${raw}` };
+    return { iso: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
+  }
+
   return { iso: null, warning: `Unrecognized date format: ${raw}` };
 }
 
-/**
- * Parses Indian currency strings (Rs. 2,80,000 / ₹2,94,090.50 / INR 50000) into exact integer paise.
- */
 export function parseIndianAmountToPaise(raw: string): number | null {
-  const cleaned = raw.replace(/(?:Rs\.?|INR|₹|\/-|\s)/gi, '').replace(/,/g, '').trim();
+  const cleaned = normalizeLegalText(raw)
+    .replace(/(?:Rs\.?|INR|₹|\/-|\s)/gi, '')
+    .replace(/,/g, '')
+    .trim();
   if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
   const parts = cleaned.split('.');
   const rupees = Number(parts[0] ?? '0');
@@ -97,16 +134,13 @@ export function parseIndianAmountToPaise(raw: string): number | null {
 }
 
 export function parseRateToBps(raw: string): number | null {
-  const m = /(\d{1,2}(?:\.\d{1,2})?)\s*%/.exec(raw);
+  const m = /(\d{1,2}(?:\.\d{1,2})?)\s*%/.exec(normalizeLegalText(raw));
   if (!m) return null;
   const bps = Math.round(Number(m[1]) * 100);
   if (validateFinancialBounds(0, bps) !== 0) return null;
   return bps;
 }
 
-/**
- * High-contrast grayscale + adaptive threshold preprocessing for scanned Court PDFs (Retry OCR).
- */
 export function preprocessImageForOcr(
   rgba: Uint8ClampedArray,
   width: number,
@@ -136,14 +170,14 @@ export function preprocessImageForOcr(
 }
 
 export function identifyDocumentType(fullText: string): PdfImportDraft['documentType'] {
-  const t = fullText.toLowerCase();
+  const t = normalizeLegalText(fullText).toLowerCase();
   const has = (re: RegExp): boolean => re.test(t);
   const scores: Array<[PdfImportDraft['documentType'], number]> = [
     ['Judgment',
       (has(/\bjudgm?ent\b/) ? 5 : 0) +
-      (has(/\bjudgment\s*date\b|\bpronounced\s+in\s+open\s+court\b/) ? 3 : 0) +
+      (has(/\bjudgment\s*date\b|\bpronounced\s+in\s+open\s+court\b|\bdelivered\s+on\b|\bo\s*r\s*d\s*e\s*r\b/) ? 3 : 0) +
       (has(/\bdecreed\b/) ? 3 : 0) +
-      (has(/\bcourt\s+interest\b|\bdecree\s+principal\b/) ? 2 : 0)],
+      (has(/\bcourt\s+interest\b|\bdecree\s+principal\b|\bprincipal\s+sum\b/) ? 2 : 0)],
     ['Decree',
       (has(/\bdecree\s+in\s+original\s+suit\b|\bdrawing\s+of\s+decree\b|\bdecreetal\s+amount\b/) ? 6 : 0) +
       (has(/\bdecree\s*date\b|\bdecree\s*no\.?\b/) ? 3 : 0)],
@@ -172,7 +206,7 @@ function findAcrossPages(
     for (const re of patterns) {
       const m = re.exec(page.text);
       if (m && m[1]) {
-        const val = m[1].replace(/\s+/g, ' ').trim();
+        const val = m[1].replace(/\s+/g, ' ').replace(/[.,;:-]+$/, '').trim();
         if (val.length > 0) {
           const start = Math.max(0, m.index - 24);
           const end = Math.min(page.text.length, m.index + m[0].length + 40);
@@ -189,20 +223,154 @@ function findAcrossPages(
   return null;
 }
 
+function findInText(
+  text: string,
+  pageNumber: number,
+  usedOcr: boolean,
+  patterns: RegExp[],
+  confidenceOnMatch: FieldConfidence = 'high',
+): ExtractedField<string> | null {
+  for (const re of patterns) {
+    const m = re.exec(text);
+    if (m && m[1]) {
+      const val = m[1].replace(/\s+/g, ' ').replace(/[.,;:-]+$/, '').trim();
+      if (val.length > 0) {
+        const start = Math.max(0, m.index - 24);
+        const end = Math.min(text.length, m.index + m[0].length + 40);
+        return {
+          value: val,
+          confidence: usedOcr && confidenceOnMatch === 'high' ? 'check' : confidenceOnMatch,
+          sourcePage: pageNumber,
+          snippet: text.slice(start, end).replace(/\s+/g, ' ').trim(),
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Extracts multi-row Recovery transactions (date, month, amount, ref) from Court Statement / Recovery PDFs.
+ * Locates the Operative ORDER section at the end of a Judgment (prevents mixing 18% body rate with 9% court rate).
  */
+function locateOperativeOrder(pages: PageText[]): { text: string; pageNumber: number; usedOcr: boolean } | null {
+  for (let i = pages.length - 1; i >= 0; i--) {
+    const p = pages[i]!;
+    const idx = p.text.search(/(?:^|\n)\s*(?:FINAL\s+)?O\s*R\s*D\s*E\s*R\s*(?:\n|:|$)/i);
+    if (idx >= 0) {
+      const combined = [p.text.slice(idx), ...pages.slice(i + 1).map((x) => x.text)].join('\n');
+      return { text: combined, pageNumber: p.pageNumber, usedOcr: p.usedOcr };
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts Plaintiff & Defendant blocks from Indian Cause Title layout:
+ *   [Name + Address] ... Plaintiff
+ *   Versus / V/s
+ *   [Name + Home/Office Address] ... Defendant
+ */
+function parseCauseTitleParties(pages: PageText[]): {
+  plaintiffName?: ExtractedField<string>;
+  plaintiffAddress?: ExtractedField<string>;
+  plaintiffOccupation?: ExtractedField<string>;
+  defendantName?: ExtractedField<string>;
+  defendantHomeAddress?: ExtractedField<string>;
+  defendantOfficeAddress?: ExtractedField<string>;
+  defendantOccupation?: ExtractedField<string>;
+} {
+  const result: ReturnType<typeof parseCauseTitleParties> = {};
+  const headerPages = pages.slice(0, 2);
+  const causeText = headerPages.map((p) => p.text).join('\n');
+  const usedOcr = headerPages.some((p) => p.usedOcr);
+
+  const versusMatch = /\n\s*(?:V\s*E\s*R\s*S\s*U\s*S|Versus|V\/s\.?|Vs\.?)\s*\n/i.exec(causeText);
+  if (!versusMatch) return result;
+
+  const beforeVs = causeText.slice(0, versusMatch.index);
+  const afterVsFull = causeText.slice(versusMatch.index + versusMatch[0].length);
+  const defEndIdx = afterVsFull.search(/(?:\.{2,}\s*Defendants?\b|\bAppearances?\b|\bJUDGM?ENT\b|\bLd\.?\s*Adv)/i);
+  const defBlock = defEndIdx > 0 ? afterVsFull.slice(0, defEndIdx) : afterVsFull.slice(0, 900);
+
+  // Extract Plaintiff block: take lines after CNR / Suit No / Between
+  const plStartMatch = /(?:CNR\s*(?:No\.?)?[^\n]*\n|(?:SUIT|DARKHAST|APPLICATION)\s+NO\.?[^\n]*\n|Between\s*:?\s*\n)/gi;
+  let plStart = 0;
+  let pm: RegExpExecArray | null;
+  while ((pm = plStartMatch.exec(beforeVs)) !== null) {
+    plStart = pm.index + pm[0].length;
+  }
+  const plBlockRaw = beforeVs.slice(plStart).replace(/\.{2,}\s*Plaintiffs?\b[\s\S]*$/i, '').trim();
+
+  const pickPartyName = (block: string): string | null => {
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 3 && !/^(?:IN\s+THE|BEFORE|CORAM|CNR|CASE|SUIT|AT\s+MUMBAI|\d+\.|OR\b)/i.test(l));
+    for (const line of lines) {
+      const cleaned = line
+        .replace(/^(?:\d+\s*[.)]\s*)/, '')
+        .replace(/,?\s*(?:Age|Aged|Adult|Occ(?:upation)?|R\/at|Residing)[\s\S]*$/i, '')
+        .replace(/[.,;:]+$/, '')
+        .trim();
+      if (cleaned.length >= 3 && /[A-Za-z]/.test(cleaned)) return cleaned;
+    }
+    return null;
+  };
+
+  const plName = pickPartyName(plBlockRaw);
+  if (plName) {
+    result.plaintiffName = {
+      value: plName,
+      confidence: usedOcr ? 'check' : 'high',
+      sourcePage: 1,
+      snippet: plBlockRaw.slice(0, 140).replace(/\s+/g, ' '),
+    };
+  }
+  const plAddr = findInText(plBlockRaw, 1, usedOcr, [
+    /(?:Residing\s+at|R\/at|R\/o|Address)[:\s,-]+([^\n]{6,200}(?:\n(?![.\s]*Plaintiff)[^\n]{3,120})?)/i,
+  ], 'check');
+  if (plAddr) result.plaintiffAddress = plAddr;
+  const plOcc = findInText(plBlockRaw, 1, usedOcr, [
+    /(?:Occ(?:upation)?|Business|Service)[:\s.-]+([^\n,]{3,60})/i,
+  ], 'check');
+  if (plOcc) result.plaintiffOccupation = plOcc;
+
+  const defName = pickPartyName(defBlock);
+  if (defName) {
+    result.defendantName = {
+      value: defName,
+      confidence: usedOcr ? 'check' : 'high',
+      sourcePage: 1,
+      snippet: defBlock.slice(0, 140).replace(/\s+/g, ' '),
+    };
+  }
+  const defHome = findInText(defBlock, 1, usedOcr, [
+    /(?:Home\s+Address|Residential\s+Address|Residing\s+at|R\/at|R\/o)[:\s,-]+([^\n]{6,200}(?:\n(?!Office|Working|Employed)[^\n]{3,120})?)/i,
+  ], 'check');
+  if (defHome) result.defendantHomeAddress = defHome;
+  const defOff = findInText(defBlock, 1, usedOcr, [
+    /(?:Office\s+Address|Office\s+at|Working\s+(?:as|at)|Employed\s+at|Service\s+at|Also\s+at)[:\s,-]+([^\n]{6,200})/i,
+  ], 'check');
+  if (defOff) result.defendantOfficeAddress = defOff;
+  const defOcc = findInText(defBlock, 1, usedOcr, [
+    /(?:Occ(?:upation)?|Designation|Service)[:\s.-]+([^\n,]{3,60})/i,
+  ], 'check');
+  if (defOcc) result.defendantOccupation = defOcc;
+
+  return result;
+}
+
 export function extractRecoveryRowsFromPages(
   pages: PageText[],
   existingRefKeys: Set<string> = new Set(),
 ): RecoveryRowExtracted[] {
   const rows: RecoveryRowExtracted[] = [];
   const seenInDoc = new Set<string>();
-  // Matches lines containing a date, an Indian amount, and optional reference token
   const rowRe = /(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})[^\n\r]{0,90}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)(?:[^\n\r]{0,70}?(?:Ref|UTR|Challan|Receipt|No\.?)[:\s#-]*([A-Za-z0-9/_-]+))?/gi;
 
-  for (const page of pages) {
-    const lines = page.text.split(/\r?\n/);
+  for (const rawPage of pages) {
+    const text = normalizeLegalText(rawPage.text);
+    const lines = text.split(/\r?\n/);
     for (const line of lines) {
       rowRe.lastIndex = 0;
       const m = rowRe.exec(line);
@@ -213,19 +381,13 @@ export function extractRecoveryRowsFromPages(
 
       const warnings: string[] = [];
       const norm = normalizeIndianDate(rawDate);
-      if (!norm.iso) {
-        warnings.push(norm.warning ?? `Invalid date: ${rawDate}`);
-      }
+      if (!norm.iso) warnings.push(norm.warning ?? `Invalid date: ${rawDate}`);
       const amountPaise = parseIndianAmountToPaise(rawAmt);
-      if (amountPaise === null || amountPaise <= 0) {
-        warnings.push(`Invalid or zero amount: ${rawAmt}`);
-        continue;
-      }
+      if (amountPaise === null || amountPaise <= 0) continue;
 
       const isoDate = norm.iso ?? rawDate;
       const month = norm.iso ? norm.iso.slice(0, 7) : 'Unknown';
       const dedupeKey = `${isoDate}|${amountPaise}|${rawRef.toLowerCase()}`;
-
       if (existingRefKeys.has(dedupeKey) || seenInDoc.has(dedupeKey)) {
         warnings.push('Possible duplicate payment detected');
       }
@@ -236,7 +398,7 @@ export function extractRecoveryRowsFromPages(
         month,
         amountPaise,
         reference: rawRef || 'Not verified',
-        sourcePage: page.pageNumber,
+        sourcePage: rawPage.pageNumber,
         selected: warnings.length === 0,
         warnings,
       });
@@ -245,20 +407,18 @@ export function extractRecoveryRowsFromPages(
   return rows;
 }
 
-/**
- * Extracts Salary Slip details (Section 10) + CPC Section 60(1)(i) advisory attachable cap.
- */
 export function extractSalarySlipFromPages(pages: PageText[]): SalarySlipExtraction {
-  const monthField = findAcrossPages(pages, [
+  const normPages = pages.map((p) => ({ ...p, text: normalizeLegalText(p.text) }));
+  const monthField = findAcrossPages(normPages, [
     /(?:Salary\s+Month|Pay\s+Period|For\s+the\s+Month\s+of)[:\s-]+([A-Za-z]+\s+\d{4}|\d{4}-\d{2})/i,
   ]);
-  const netRaw = findAcrossPages(pages, [
+  const netRaw = findAcrossPages(normPages, [
     /(?:Net\s+Pay|Net\s+Salary|Take\s+Home)[:\s-]+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ]);
-  const employer = findAcrossPages(pages, [
+  const employer = findAcrossPages(normPages, [
     /(?:Employer|Company|Organisation|Organization|Office\s+Name)[:\s-]+([^\n\r]{3,90})/i,
   ]);
-  const dept = findAcrossPages(pages, [
+  const dept = findAcrossPages(normPages, [
     /(?:Department|Dept\.?)[:\s-]+([^\n\r]{2,80})/i,
   ]);
 
@@ -272,169 +432,260 @@ export function extractSalarySlipFromPages(pages: PageText[]): SalarySlipExtract
     }
   }
 
-  return {
-    salaryMonth: monthField,
-    netSalaryPaise,
-    employerName: employer,
-    department: dept,
-    advisoryAttachablePaise,
-  };
+  return { salaryMonth: monthField, netSalaryPaise, employerName: employer, department: dept, advisoryAttachablePaise };
+}
+
+function normalizeSuitTypeLabel(raw: string): string {
+  const s = raw.replace(/\s+/g, ' ').trim();
+  if (/^s\.?c\.?\s*suit$/i.test(s)) return 'Short Cause Suit';
+  if (/^s\.?c\.?s\.?$/i.test(s)) return 'Special Civil Suit';
+  if (/^r\.?c\.?s\.?$/i.test(s)) return 'Regular Civil Suit';
+  return s.replace(/\b\w/g, (c) => c.toUpperCase()).replace(/\bOf\b/g, 'of');
 }
 
 /**
- * Full 13-section automatic extraction + date/amount/chronology validation (Section 4).
+ * Ultra-Smart 13-Section Indian Civil Court Extractor v2.0 (Section 4).
  */
 export async function buildPdfImportDraft(params: {
   pages: PageText[];
   rawPdfBytes: Uint8Array;
   existingPaymentKeys?: Set<string>;
 }): Promise<PdfImportDraft> {
-  const { pages, rawPdfBytes, existingPaymentKeys = new Set() } = params;
+  const { rawPdfBytes, existingPaymentKeys = new Set() } = params;
+  const pages = params.pages.map((p) => ({ ...p, text: normalizeLegalText(p.text) }));
   const fullText = pages.map((p) => p.text).join('\n');
   const docSha256 = await sha256Hex(rawPdfBytes);
   const documentType = identifyDocumentType(fullText);
   const warnings: string[] = [];
 
   const fields: Record<string, ExtractedField<string>> = {};
-  const setField = (key: string, val: ExtractedField<string> | null): void => {
-    if (val) fields[key] = val;
+  const setField = (key: string, val: ExtractedField<string> | null | undefined): void => {
+    if (val && val.value.trim().length > 0 && !fields[key]) {
+      fields[key] = val;
+    }
   };
 
-  // 1. Case Identity
+  // Locate Operative ORDER section (critical for Decree Principal, Court 9% rate, Judgment Date, Costs)
+  const operativeOrder = locateOperativeOrder(pages);
+  const bodyPages = operativeOrder
+    ? pages.map((p) => {
+        if (p.pageNumber < operativeOrder.pageNumber) return p;
+        if (p.pageNumber === operativeOrder.pageNumber) {
+          const idx = p.text.search(/(?:^|\n)\s*(?:FINAL\s+)?O\s*R\s*D\s*E\s*R\s*(?:\n|:|$)/i);
+          return idx >= 0 ? { ...p, text: p.text.slice(0, idx) } : p;
+        }
+        return { ...p, text: '' };
+      })
+    : pages;
+
+  // 1. Case Identity (CNR, Full Case Number with Year, Case Type, Filing & Registration Date)
   setField('cnr', findAcrossPages(pages, [
     /(?:CNR\s*(?:No\.?|Number)?[:\s-]*)([A-Z]{4}\d{12})/i,
     /\b([A-Z]{4}\d{12})\b/,
   ]));
+
+  // Check explicit "Case No: SCS/247/2024" first; then full Indian typed suit header "SUMMARY SUIT NO. 847 OF 2024"
   setField('caseNumber', findAcrossPages(pages, [
-    /(?:Case\s*No\.?|Suit\s*No\.?|Summary\s+Suit\s*No\.?|SCS\s*No\.?|RCS\s*No\.?|Special\s+Civil\s+Suit\s*No\.?)[:\s-]*([A-Za-z0-9./-]{3,40})/i,
+    /(?:Case\s*No\.?)[:\s-]+([A-Za-z0-9./-]+(?:\s+of\s+\d{4})?)/i,
+    /\b((?:Commercial\s+)?(?:Summary|Special|Regular|Short\s+Cause)\s+(?:Civil\s+)?Suit\s*(?:No\.?|Number)?\s*[:.-]?\s*\d+\s*(?:of|\/)\s*\d{4})/i,
+    /\b((?:S\.?C\.?\s*Suit|R\.?C\.?S\.?|S\.?C\.?S\.?|Regular\s+Darkhast|Special\s+Darkhast|Execution\s+Application)\s*(?:No\.?|Number)?\s*[:.-]?\s*\d+\s*(?:of|\/)\s*\d{4})/i,
+    /(?:Suit\s*No\.?|SCS\s*No\.?|RCS\s*No\.?)[:\s-]+([A-Za-z0-9./-]+(?:\s+of\s+\d{4})?)/i,
   ]));
+
   setField('caseType', findAcrossPages(pages, [
-    /(?:Case\s*Type|Nature\s+of\s+Suit)[:\s-]*([^\n\r]{3,60})/i,
-    /\b(Summary\s+Civil\s+Suit|Special\s+Civil\s+Suit|Regular\s+Civil\s+Suit|Execution\s+Darkhast|Commercial\s+Suit)\b/i,
+    /(?:Case\s*Type|Nature\s+of\s+Suit)[:\s-]+([^\n\r]{3,60}?)(?=\s{2,}|Case\s*No|\n|$)/i,
+    /\b(Commercial\s+Summary\s+Suit|Summary\s+Civil\s+Suit|Summary\s+Suit|Special\s+Civil\s+Suit|Regular\s+Civil\s+Suit|Short\s+Cause\s+Suit|Commercial\s+Suit|Execution\s+Darkhast|Regular\s+Darkhast|Special\s+Darkhast|Execution\s+Application)\b/i,
   ]));
+  if (fields['caseType']) {
+    fields['caseType'].value = normalizeSuitTypeLabel(fields['caseType'].value);
+  }
+
   setField('filingDate', findAcrossPages(pages, [
-    /(?:Filing\s*Date|Date\s+of\s+Filing|Instituted\s+on)[:\s-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]+\s+\d{4})/i,
+    new RegExp(String.raw`(?:Filing\s*Date|Date\s+of\s+Filing|Date\s+of\s+Institution|Instituted\s+on|Presented\s+on|Suit\s+filed\s+on|Filed\s+on)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
   ]));
   setField('registrationDate', findAcrossPages(pages, [
-    /(?:Registration\s*Date|Registered\s+on)[:\s-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}-\d{2}-\d{2})/i,
+    new RegExp(String.raw`(?:Registration\s*Date|Date\s+of\s+Registration|Registered\s+on)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
   ]));
 
-  // 2. Court Details
+  // 2. Court Details (Mumbai City Civil Court, Small Causes, High Court, District Court + CNR fallback)
   setField('courtName', findAcrossPages(pages, [
-    /(?:IN\s+THE\s+COURT\s+OF\s+)([^\n\r]{5,110})/i,
-    /(?:Court\s*Name)[:\s-]*([^\n\r]{5,110})/i,
+    /(?:IN\s+THE\s+COURT\s+OF\s+(?:THE\s+)?)([^\n\r]{5,110}(?:\n\s*(?:AT|FOR)\s+[A-Za-z ,]{3,45})?)/i,
+    /\b(IN\s+THE\s+(?:HON'?BLE\s+)?(?:BOMBAY\s+)?(?:CITY\s+CIVIL|SMALL\s+CAUSES|HIGH|DISTRICT|COMMERCIAL)\s+COURT[^\n\r]{0,90}(?:\n\s*(?:AT|FOR)\s+[A-Za-z ,]{3,45})?)/i,
+    /(?:Court\s*Name)[:\s-]+([^\n\r]{5,110})/i,
   ]));
-  setField('courtroom', findAcrossPages(pages, [/(?:Court\s*Room|C\.?R\.?\s*No\.?)[:\s-]*([^\n\r]{1,40})/i]));
-  setField('judgeName', findAcrossPages(pages, [/(?:Before|Coram|Hon'?ble\s+Judge|Presiding\s+Officer)[:\s-]*([^\n\r]{3,80})/i]));
-  setField('jurisdiction', findAcrossPages(pages, [/(?:Jurisdiction|District|At)[:\s-]*([^\n\r]{3,60})/i], 'check'));
+  if (fields['courtName']) {
+    fields['courtName'].value = fields['courtName'].value.replace(/^IN\s+THE\s+/i, '').trim();
+  } else if (fields['cnr']) {
+    const prefix = fields['cnr'].value.slice(0, 6).toUpperCase();
+    const mapped = CNR_COURT_PREFIX[prefix];
+    if (mapped) {
+      setField('courtName', {
+        value: mapped,
+        confidence: 'check',
+        sourcePage: fields['cnr'].sourcePage,
+        snippet: `Resolved from CNR prefix ${prefix}`,
+      });
+    }
+  }
 
-  // 3. Plaintiff
+  setField('courtroom', findAcrossPages(pages, [
+    /(?:Court\s*Room(?:\s*No\.?)?|C\.?R\.?\s*No\.?)[:\s-]+([A-Za-z0-9-]{1,25})/i,
+  ]));
+  setField('judgeName', findAcrossPages(pages, [
+    /(?:Before|Coram|Hon'?ble\s+(?:Shri\.?\s*|Smt\.?\s*|Justice\s+|Judge\s+)|Presiding\s+Officer)[:\s-]+([^\n\r]{3,80})/i,
+    /\(\s*([A-Z][A-Za-z.\s]{4,50})\s*\)\s*\n\s*(?:Judge|Ad-?hoc\s+Judge|Civil\s+Judge|Principal\s+Judge)/,
+  ]));
+  if (fields['judgeName']) {
+    fields['judgeName'].value = fields['judgeName'].value.replace(/^(?:Hon'?ble\s+)?(?:Shri\.?\s*|Smt\.?\s*)/i, '').trim();
+  }
+  setField('jurisdiction', findAcrossPages(pages, [
+    /(?:Jurisdiction|District)[:\s-]+([^\n\r]{3,60})/i,
+    /\b(?:AT|FOR)\s+(GREATER\s+MUMBAI|MUMBAI|THANE|PUNE|NAVI\s+MUMBAI)\b/i,
+  ], 'check'));
+
+  // 3 & 4. Plaintiff & Defendant (explicit labels first, then real Indian Cause Title Versus parser)
   setField('plaintiffName', findAcrossPages(pages, [
-    /(?:Plaintiff(?:\s*Name)?)[:\s-]+([^\n\r,]{3,90})/i,
+    /(?:^|\n)\s*Plaintiff(?:\s*Name)?[:\s-]+([^\n\r,]{3,90})/i,
   ]));
-  setField('plaintiffAddress', findAcrossPages(pages, [
-    /Plaintiff[\s\S]{0,160}?(?:Residing\s+at|Address)[:\s-]+([^\n\r]{6,160})/i,
-  ], 'check'));
-  setField('plaintiffOccupation', findAcrossPages(pages, [
-    /Plaintiff[\s\S]{0,140}?(?:Occupation)[:\s-]+([^\n\r]{3,60})/i,
-  ], 'check'));
-
-  // 4. Defendant
   setField('defendantName', findAcrossPages(pages, [
-    /(?:Defendant(?:\s*Name)?|Judgment\s+Debtor)[:\s-]+([^\n\r,]{3,90})/i,
+    /(?:^|\n)\s*(?:Defendant(?:\s*Name)?|Judgment\s+Debtor)[:\s-]+([^\n\r,]{3,90})/i,
   ]));
   setField('defendantHomeAddress', findAcrossPages(pages, [
-    /(?:Defendant|Judgment\s+Debtor)[\s\S]{0,200}?(?:Home\s+Address|Residing\s+at|Residential\s+Address)[:\s-]+([^\n\r]{6,180})/i,
+    /(?:Defendant|Judgment\s+Debtor)[\s\S]{0,220}?(?:Home\s+Address|Residing\s+at|Residential\s+Address)[:\s-]+([^\n\r]{6,180})/i,
   ], 'check'));
   setField('defendantOfficeAddress', findAcrossPages(pages, [
     /(?:Office\s+Address|Working\s+at|Employed\s+at)[:\s-]+([^\n\r]{6,180})/i,
   ], 'check'));
-  setField('defendantOccupation', findAcrossPages(pages, [
-    /(?:Defendant)[\s\S]{0,140}?(?:Occupation|Service)[:\s-]+([^\n\r]{3,60})/i,
-  ], 'check'));
+
+  const causeParties = parseCauseTitleParties(pages);
+  setField('plaintiffName', causeParties.plaintiffName);
+  setField('plaintiffAddress', causeParties.plaintiffAddress);
+  setField('plaintiffOccupation', causeParties.plaintiffOccupation);
+  setField('defendantName', causeParties.defendantName);
+  setField('defendantHomeAddress', causeParties.defendantHomeAddress);
+  setField('defendantOfficeAddress', causeParties.defendantOfficeAddress);
+  setField('defendantOccupation', causeParties.defendantOccupation);
 
   // 5. Advocate
   setField('advocateName', findAcrossPages(pages, [
-    /(?:Advocate\s+for\s+(?:the\s+)?Plaintiff|Advocate(?:\s*Name)?|Ld\.?\s+Adv\.?)[:\s-]+([^\n\r]{3,80})/i,
+    /(?:Advocate\s+for\s+(?:the\s+)?Plaintiff|Ld\.?\s*Adv\.?\s+for\s+(?:the\s+)?Plaintiff)[:\s-]+([^\n\r]{3,80}?)(?=\s{2,}|Mobile|Phone|\n|$)/i,
+    /(?:Mr\.?|Ms\.?|Mrs\.?|Shri\.?|Adv\.?)\s+([A-Z][A-Za-z.\s]{2,55}),?\s+(?:Ld\.?\s*)?Advocate\s+for\s+(?:the\s+)?Plaintiff/i,
+    /(?:Advocate(?:\s*Name)?|Ld\.?\s+Adv\.?)[:\s-]+([^\n\r]{3,80}?)(?=\s{2,}|Mobile|Phone|\n|$)/i,
   ]));
   setField('advocateContact', findAcrossPages(pages, [
-    /Advocate[\s\S]{0,120}?(?:Mob(?:ile)?|Phone|Contact)[:\s-]*([+\d\s-]{10,16})/i,
+    /Advocate[\s\S]{0,140}?(?:Mob(?:ile)?|Phone|Contact)[:\s-]*([+\d\s-]{10,16})/i,
   ], 'check'));
 
-  // 6. Loan
-  setField('loanDate', findAcrossPages(pages, [
-    /(?:Loan\s*Date|Date\s+of\s+Loan|Advanced\s+on|Promissory\s+Note\s+dated)[:\s-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}-\d{2}-\d{2})/i,
+  // 6. Loan (searched in Body pages so Operative ORDER doesn't confuse original terms)
+  setField('loanDate', findAcrossPages(bodyPages, [
+    new RegExp(String.raw`(?:Loan\s*Date|Date\s+of\s+Loan|Promissory\s+Note\s+dated|Demand\s+Promissory\s+Note\s+dated|Advanced\s+(?:on|dated)|Lent\s+(?:on|dated))[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
   ]));
-  setField('originalPrincipal', findAcrossPages(pages, [
-    /(?:Original\s+Principal|Principal\s+(?:Loan\s+)?Amount|Mool\s+Muddal|Loan\s+Amount)[:\s-]*(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+  setField('originalPrincipal', findAcrossPages(bodyPages, [
+    /(?:Original\s+Principal|Principal\s+(?:Loan\s+)?(?:Sum|Amount)(?:\s+of)?|Mool\s+Muddal|Hand\s+Loan\s+of|Loan\s+Amount(?:\s+of)?|Advanced\s+(?:a\s+)?(?:hand\s+loan|sum|amount)\s+of)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:Original\s+Principal|Principal\s+Amount|Loan\s+Amount)[:\s-]+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ]));
-  setField('agreementInterestRate', findAcrossPages(pages, [
-    /(?:Agreement\s+Interest|Original\s+Interest|Contractual\s+Interest|Agreed\s+Rate)[^\n\r]{0,30}?(\d{1,2}(?:\.\d{1,2})?\s*%)/i,
+  setField('agreementInterestRate', findAcrossPages(bodyPages, [
+    /(?:Agreement\s+Interest|Original\s+Interest|Contractual\s+Interest|Agreed\s+(?:Rate\s+of\s+)?Interest)[^\n\r]{0,35}?(\d{1,2}(?:\.\d{1,2})?\s*%)/i,
+    /(?:interest\s+(?:@|at\s+the\s+rate\s+of))\s*(\d{1,2}(?:\.\d{1,2})?\s*%)\s*(?:p\.?a\.?|per\s+annum)/i,
   ]));
 
   // 7. Claim
   setField('claimedAmount', findAcrossPages(pages, [
-    /(?:Claim(?:ed)?\s+Amount|Suit\s+Claim|Total\s+Claim)[:\s-]*(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:Claim(?:ed)?\s+Amount|Suit\s+Claim|Total\s+Claim|Recovery\s+of\s+(?:a\s+)?(?:total\s+)?sum\s+of)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ]));
-  setField('interestClaimed', findAcrossPages(pages, [
-    /(?:Interest\s+Claimed|Accrued\s+Interest)[:\s-]*(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+  setField('interestClaimed', findAcrossPages(bodyPages, [
+    /(?:Interest\s+Claimed|Accrued\s+Interest|Towards\s+Interest)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ], 'check'));
-  setField('claimCalculationDate', findAcrossPages(pages, [
-    /(?:Claim\s+Calculation\s+Date|Calculated\s+up\s*to)[:\s-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}-\d{2}-\d{2})/i,
+  setField('claimCalculationDate', findAcrossPages(bodyPages, [
+    new RegExp(String.raw`(?:Claim\s+Calculation\s+Date|Calculated\s+up\s*to|Interest\s+till)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
   ], 'check'));
 
-  // 8. Judgment
+  // 8 & 9. Judgment & Decree (PRIORITIZE Operative ORDER block at the end of the Judgment!)
+  if (operativeOrder) {
+    setField('judgmentResult', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      /(?:Suit\s+is\s+(?:hereby\s+)?)((?:Ex-?parte\s+)?(?:Partly\s+)?Decreed(?:\s+with\s+costs)?|Dismissed)/i,
+      /\b((?:Ex-?parte\s+)?(?:Partly\s+)?Decreed(?:\s+with\s+costs)?|Dismissed)\b/i,
+    ]));
+    setField('awardedAmount', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      /(?:do\s+pay\s+to\s+the\s+plaintiff|directed\s+to\s+pay|awarded\s+amount|decreetal\s+amount|sum\s+of)[^\n\r]{0,30}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i,
+    ]));
+    setField('decreePrincipal', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      /(?:on\s+(?:the\s+)?principal\s+(?:sum|amount)(?:\s+of)?|decree\s+principal|principal\s+sum\s+adjudged)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i,
+    ]));
+    setField('courtInterestRate', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      /(?:interest\s+(?:@|at\s+the\s+rate\s+of)|future\s+interest\s+(?:@|at\s+the\s+rate\s+of)|court\s+interest)[^\n\r]{0,25}?(\d{1,2}(?:\.\d{1,2})?\s*%)/i,
+    ]));
+    setField('judgmentDate', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      new RegExp(String.raw`(?:Dated\s+this|Pronounced\s+(?:in\s+open\s+court\s+)?on|Date\s+of\s+Judgment|Judgment\s*Date|Date)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
+    ]));
+    setField('paymentPeriod', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      /(?:within\s+(?:a\s+period\s+of\s+)?|payment\s+period[:\s-]+)(\d{1,3}\s*(?:days?|months?)|(?:one|two|three|six)\s+months?)/i,
+    ], 'check'));
+    setField('courtCosts', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      /(?:costs?\s+(?:of\s+the\s+suit|awarded|quantified\s+at)?|pay\s+costs?\s+of)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i,
+    ]));
+  }
+
+  // Fallback Judgment/Decree search across all pages if no standalone ORDER block existed
   setField('judgmentDate', findAcrossPages(pages, [
-    /(?:Judgment\s*Date|Date\s+of\s+Judgment|Pronounced\s+on|Decided\s+on)[:\s-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}-\d{2}-\d{2})/i,
+    new RegExp(String.raw`(?:Judgment\s*Date|Date\s+of\s+Judgment|Date\s+of\s+Decision|Pronounced\s+on|Decided\s+on|Delivered\s+on|Dated\s+this)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
   ]));
   setField('judgmentResult', findAcrossPages(pages, [
-    /(?:Result|Order|Suit\s+is)[:\s-]*(Decreed(?:\s+with\s+costs)?|Partly\s+Decreed|Dismissed|Ex-?parte\s+Decreed)/i,
+    /(?:Result|Order|Suit\s+is(?:\s+hereby)?)[:\s-]+((?:Ex-?parte\s+)?(?:Partly\s+)?Decreed(?:\s+with\s+costs)?|Dismissed)/i,
   ]));
   setField('awardedAmount', findAcrossPages(pages, [
-    /(?:Awarded\s+Amount|Decreetal\s+Amount|Directed\s+to\s+pay)[:\s-]*(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:Awarded\s+Amount|Decreetal\s+Amount|Directed\s+to\s+pay)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ]));
-
-  // 9. Decree
   setField('decreeDate', findAcrossPages(pages, [
-    /(?:Decree\s*Date|Date\s+of\s+Decree)[:\s-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}-\d{2}-\d{2})/i,
+    new RegExp(String.raw`(?:Decree\s*Date|Date\s+of\s+Decree)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
   ]));
   setField('decreePrincipal', findAcrossPages(pages, [
-    /(?:Decree\s+Principal|Principal\s+Sum\s+Adjudged)[:\s-]*(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:Decree\s+Principal|Principal\s+Sum\s+Adjudged)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ]));
   setField('courtInterestRate', findAcrossPages(pages, [
-    /(?:Court\s+Interest|Future\s+Interest|Awarded\s+Interest|interest\s+@|rate\s+of)[^\n\r]{0,25}?(\d{1,2}(?:\.\d{1,2})?\s*%)/i,
+    /(?:Court\s+Interest|Future\s+Interest|Awarded\s+Interest)[^\n\r]{0,25}?(\d{1,2}(?:\.\d{1,2})?\s*%)/i,
   ]));
+
+  // Cross-fill claimedAmount from awardedAmount (as check) if Plaint claim wasn't separately labeled
+  if (!fields['claimedAmount'] && fields['awardedAmount']) {
+    setField('claimedAmount', { ...fields['awardedAmount'], confidence: 'check' });
+  }
+  if (!fields['originalPrincipal'] && fields['decreePrincipal']) {
+    setField('originalPrincipal', { ...fields['decreePrincipal'], confidence: 'check' });
+  }
 
   // 10. Deadlines
   setField('paymentPeriod', findAcrossPages(pages, [
-    /(?:within\s+|payment\s+period[:\s-]+)(\d{1,3}\s*(?:days?|months?))/i,
+    /(?:within\s+(?:a\s+period\s+of\s+)?|payment\s+period[:\s-]+)(\d{1,3}\s*(?:days?|months?)|(?:one|two|three|six)\s+months?)/i,
   ], 'check'));
 
   // 11. Evidence & Exhibits
-  const exhibitMatches = Array.from(fullText.matchAll(/\b(?:Exh(?:ibit)?\.?\s*No\.?\s*[A-Za-z0-9/-]+)\b/gi)).map((x) => x[0]);
+  const exhibitMatches = Array.from(
+    fullText.matchAll(/\b(?:Exh(?:ibit)?\.?\s*(?:No\.?\s*)?[A-Za-z0-9/-]+|Ex\.\s*\d+)\b/gi),
+  ).map((x) => x[0].replace(/\s+/g, ' ').trim());
   if (exhibitMatches.length > 0) {
     setField('exhibitNumbers', {
       value: Array.from(new Set(exhibitMatches)).join(', '),
       confidence: 'check',
       sourcePage: 1,
-      snippet: exhibitMatches.slice(0, 5).join(', '),
+      snippet: exhibitMatches.slice(0, 6).join(', '),
     });
   }
 
   // 12. Legal Notice
   setField('noticeDate', findAcrossPages(pages, [
-    /(?:Legal\s+Notice\s+dated|Demand\s+Notice\s+dated|Notice\s+Date)[:\s-]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}-\d{2}-\d{2})/i,
+    new RegExp(String.raw`(?:Legal\s+Notice\s+dated|Demand\s+Notice\s+dated|Advocate'?s?\s+Notice\s+dated|Notice\s+Date)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
   ], 'check'));
   setField('noticeServiceInfo', findAcrossPages(pages, [
-    /(?:Notice\s+Service|RPAD|Served\s+on)[:\s-]*([^\n\r]{4,90})/i,
+    /(?:Notice\s+Service|RPAD|Registered\s+Post|Served\s+on)[:\s-]+([^\n\r]{4,90})/i,
   ], 'check'));
 
   // 13. Court Costs
   setField('courtCosts', findAcrossPages(pages, [
-    /(?:Court\s+Costs?|Costs?\s+of\s+the\s+Suit|Awarded\s+Costs?)[:\s-]*(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:Court\s+Costs?|Costs?\s+of\s+the\s+Suit|Awarded\s+Costs?)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ]));
 
-  // Step 5: Normalize & validate extracted dates and amounts via Rust WASM
+  // Normalize & validate extracted dates via Rust WASM calendar
   const dateKeys = ['filingDate', 'registrationDate', 'loanDate', 'claimCalculationDate', 'judgmentDate', 'decreeDate', 'noticeDate'];
   for (const k of dateKeys) {
     const f = fields[k];
@@ -457,9 +708,7 @@ export async function buildPdfImportDraft(params: {
     const p2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(b);
     if (!p1 || !p2) return;
     const code = validateDateOrder(Number(p1[1]), Number(p1[2]), Number(p1[3]), Number(p2[1]), Number(p2[2]), Number(p2[3]));
-    if (code !== 0) {
-      warnings.push(`Date chronology warning: ${label} (${a} vs ${b})`);
-    }
+    if (code !== 0) warnings.push(`Date chronology warning: ${label} (${a} vs ${b})`);
   };
   checkOrder('loanDate', 'filingDate', 'Loan date is after Filing date');
   checkOrder('filingDate', 'judgmentDate', 'Filing date is after Judgment date');
@@ -476,9 +725,8 @@ export async function buildPdfImportDraft(params: {
     }
   }
 
-  // Multi-row recovery extraction when Recovery document or statement lines exist
   const recoveryRows =
-    documentType === 'Recovery' || /recovery|challan|deposit/i.test(fullText)
+    documentType === 'Recovery' || /\brecovery\s+statement\b|\bchallan\b|\bcourt\s+deposit\b/i.test(fullText)
       ? extractRecoveryRowsFromPages(pages, existingPaymentKeys)
       : undefined;
 
@@ -497,9 +745,6 @@ export async function buildPdfImportDraft(params: {
   };
 }
 
-/**
- * Review Conflicts button logic: compares newly imported PDF fields against an existing LegalCase.
- */
 export function reviewDraftConflicts(
   existingCase: LegalCase,
   draft: PdfImportDraft,
@@ -508,9 +753,7 @@ export function reviewDraftConflicts(
   const compare = (key: string, label: string, current: string | undefined): void => {
     const incoming = draft.fields[key];
     if (!incoming || !current) return;
-    const cNorm = current.trim().toLowerCase();
-    const iNorm = incoming.value.trim().toLowerCase();
-    if (cNorm && iNorm && cNorm !== iNorm) {
+    if (current.trim().toLowerCase() !== incoming.value.trim().toLowerCase()) {
       conflicts.push({
         fieldKey: key,
         label,

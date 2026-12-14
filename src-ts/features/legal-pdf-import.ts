@@ -59,6 +59,7 @@ export function openSmartPdfImportModal(params: {
   let progressPct = 0;
   let sourceViewField: string | null = null;
   let showConflicts = false;
+  let showRawText = false;
 
   const modalId = makeId('pdf-modal');
   let isClosed = false;
@@ -100,7 +101,8 @@ export function openSmartPdfImportModal(params: {
         existingPaymentKeys: existingKeys,
       });
       progressPct = 100;
-      statusText = `Extracted ${draft.documentType} (${extractedPages.length} page(s)) — Verify & Edit before Confirm`;
+      const filledCount = FIELD_LABELS.filter(([k]) => Boolean(draft?.fields[k]?.value)).length;
+      statusText = `Extracted ${draft.documentType} (${extractedPages.length} page(s)) · Auto-filled ${filledCount}/${FIELD_LABELS.length} fields — Verify & Edit`;
     } catch (err) {
       statusText = `Extraction error: ${err instanceof Error ? err.message : String(err)}`;
       progressPct = 0;
@@ -179,6 +181,7 @@ export function openSmartPdfImportModal(params: {
           className: 'btn btn-success btn-sm',
           onClick: () => confirmImport(),
         }, targetCase ? 'Confirm & Update Case' : 'Confirm & Create Case'),
+        el('button', { className: 'btn btn-sm', onClick: () => { showRawText = !showRawText; render(); } }, showRawText ? 'Hide Raw Text' : 'View Raw Text'),
         el('button', { className: 'btn btn-danger btn-sm', onClick: () => closeModal(false) }, 'Cancel Import'),
       ),
     );
@@ -214,6 +217,13 @@ export function openSmartPdfImportModal(params: {
           box.appendChild(el('div', { className: 'table-wrap' }, tbl));
         }
       }
+    }
+
+    if (showRawText && extractedPages.length > 0) {
+      const rawBox = el('div', { className: 'card', style: 'max-height:220px;overflow-y:auto;font-family:monospace;font-size:11px;white-space:pre-wrap;' },
+        extractedPages.map((p) => `--- PAGE ${p.pageNumber}${p.usedOcr ? " (OCR)" : ""} ---\n${p.text}`).join('\n\n'),
+      );
+      box.appendChild(rawBox);
     }
 
     if (sourceViewField && draft.fields[sourceViewField]) {
