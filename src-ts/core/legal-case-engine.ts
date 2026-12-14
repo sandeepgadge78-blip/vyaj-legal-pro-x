@@ -124,8 +124,9 @@ export function calculateCourtInterestSchedule(params: {
   }
 
   // Build ordered timeline boundaries (rate changes + principal-reducing payments / O21 R1(4) notice dates)
+  const reversedRecoveryIds = new Set(recoveries.filter((r) => r.isReversal && r.reversesId).map((r) => r.reversesId!));
   const effectiveReductions = recoveries
-    .filter((r) => !r.isReversal && r.allocatedPrincipalPaise > 0)
+    .filter((r) => !r.isReversal && !reversedRecoveryIds.has(r.id) && r.allocatedPrincipalPaise > 0)
     .map((r) => ({
       effectiveDate: r.depositedInCourt && r.paymentNoticeServiceDate ? r.paymentNoticeServiceDate : r.date,
       principalReducedPaise: r.allocatedPrincipalPaise,

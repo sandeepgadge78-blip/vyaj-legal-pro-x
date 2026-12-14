@@ -400,6 +400,36 @@ export class LegalCaseRepository {
     this.notify(caseId);
   }
 
+  reverseRecovery(caseId: string, originalRecoveryId: string, reason: string, clientTxId: string): RecoveryRecord {
+    const bundle = this.cases.get(caseId);
+    if (!bundle) throw new Error(`Case ${caseId} not found.`);
+    const orig = bundle.recoveries.find((r) => r.id === originalRecoveryId && !r.isReversal);
+    if (!orig) throw new Error('Original recovery entry not found.');
+    if (bundle.recoveries.some((r) => r.reversesId === originalRecoveryId)) {
+      throw new Error('This recovery entry has already been reversed.');
+    }
+    const rev: RecoveryRecord = {
+      id: `rev-${originalRecoveryId}-${Date.now()}`,
+      caseId,
+      clientTxId,
+      date: new Date().toISOString().slice(0, 10),
+      month: orig.month,
+      amountPaise: -Math.abs(orig.amountPaise),
+      source: orig.source,
+      referenceNumber: orig.referenceNumber,
+      depositedInCourt: false,
+      allocatedCostsPaise: -Math.abs(orig.allocatedCostsPaise),
+      allocatedInterestPaise: -Math.abs(orig.allocatedInterestPaise),
+      allocatedPrincipalPaise: -Math.abs(orig.allocatedPrincipalPaise),
+      notes: `Audited Reversal: ${reason}`,
+      isReversal: true,
+      reversesId: orig.id,
+      createdAt: Date.now(),
+    };
+    this.addRecovery(caseId, rev, false);
+    return rev;
+  }
+
   addWithdrawal(caseId: string, withdrawal: WithdrawalRecord): void {
     const bundle = this.cases.get(caseId);
     if (!bundle) throw new Error(`Case ${caseId} not found.`);

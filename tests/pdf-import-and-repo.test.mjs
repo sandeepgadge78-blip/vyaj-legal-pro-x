@@ -316,3 +316,56 @@ test('eCourts v3.0 quirks: hyphenated CNR, no-space Suit No, CORAM HIS HONOUR JU
   });
   assert.ok(badDraft.warnings.some((w) => w.includes('OCR number vs words mismatch')));
 });
+
+test('Deep audit regression: narrative prose never overwrites party/advocate names & reversed recovery restores interest principal', async () => {
+  await initLegalWasm(wasmBytes);
+  const { calculateCourtInterestSchedule } = await import('../.build-test/core/legal-case-engine.js');
+
+  const text = [
+    'IN THE BOMBAY CITY CIVIL COURT AT MUMBAI',
+    'SUMMARY SUIT NO. 847 OF 2024',
+    '(CNR NO. MHCC010145222024)',
+    'Shri Sandeep R. Gadge',
+    '... Plaintiff',
+    'Versus',
+    'Shri Shashikant D. Ghadigaonkar',
+    '... Defendant',
+    'Adv. M. S. Kulkarni, Advocate for the Plaintiff',
+    'Date of Institution: 15/03/2024',
+    'Plaintiff filed this suit for recovery.',
+    'Defendant failed to repay the loan.',
+  ].join('\n');
+
+  const draft = await buildPdfImportDraft({
+    pages: [{ pageNumber: 1, text, usedOcr: false }],
+    rawPdfBytes: new TextEncoder().encode(text),
+  });
+  assert.equal(draft.fields.plaintiffName?.value, 'Shri Sandeep R. Gadge');
+  assert.equal(draft.fields.defendantName?.value, 'Shri Shashikant D. Ghadigaonkar');
+  assert.equal(draft.fields.advocateName?.value, 'M. S. Kulkarni');
+
+  // Reversed recovery must restore full principal in court interest schedule
+  const repo = new LegalCaseRepository();
+  repo.createCase({
+    id: 'c-rev', uid: 'u1', caseNumber: 'SCS/847/2024', cnr: 'MHCC010145222024',
+    caseType: 'Summary Suit', category: 'Decreed', courtName: 'Bombay City Civil Court',
+    filingDate: '2024-03-15', plaintiffs: [], defendants: [],
+    primaryDefendantName: 'Shashikant D. Ghadigaonkar',
+    originalPrincipalPaise: 28_000_000, originalInterestBps: 1800, claimAmountPaise: 29_409_000,
+    judgmentDate: '2026-11-23', decreeDate: '2026-11-23', decreePrincipalPaise: 28_000_000,
+    courtInterestBps: 900, courtInterestStartDate: '2026-11-23', interestBasis: 'principal_adjudged',
+    hasAppeal: false, stayActive: false, createdAt: 1, updatedAt: 1,
+  });
+  repo.addRecovery('c-rev', {
+    id: 'r1', caseId: 'c-rev', clientTxId: 'tx-r1', date: '2027-01-01', month: '2027-01',
+    amountPaise: 10_000_000, source: 'Direct Payment', depositedInCourt: false,
+    allocatedCostsPaise: 0, allocatedInterestPaise: 0, allocatedPrincipalPaise: 10_000_000,
+    isReversal: false, createdAt: 1,
+  });
+  repo.reverseRecovery('c-rev', 'r1', 'Cheque dishonoured', 'tx-rev-r1');
+  const b = repo.getCaseBundle('c-rev');
+  const sched = calculateCourtInterestSchedule({
+    legalCase: b.legalCase, asOfDate: '2027-11-23', recoveries: b.recoveries,
+  });
+  assert.equal(sched.totalCourtInterestPaise, 2_520_000); // Full 9% of Rs 2,80,000 restored!
+});

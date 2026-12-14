@@ -69,7 +69,6 @@ const MONTH_MAP: Record<string, number> = {
   dec: 12, december: 12,
 };
 
-// Official eCourts CIS 6-character Court Establishment Codes (Maharashtra + Mumbai focus)
 const CNR_COURT_PREFIX: Record<string, string> = {
   MHCC01: 'Bombay City Civil Court at Greater Mumbai',
   MHCC02: 'Bombay City Civil Court (Dindoshi), Mumbai',
@@ -91,11 +90,19 @@ const CNR_COURT_PREFIX: Record<string, string> = {
   MHPA01: 'District and Sessions Court, Palghar',
 };
 
-// Handles standard Indian dates + PDF.js superscript splits ("23 rd November, 2026", "1 st September 1995")
-const DATE_TOKEN_RE = String.raw`(?:\d{1,2}\s*(?:st|nd|rd|th)?\s+(?:day\s+of\s+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+\d{4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}\s*(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})`;
+const DATE_TOKEN_RE = String.raw`(?:\d{1,2}[ \t]*(?:st|nd|rd|th)?[ \t]+(?:day[ \t]+of[ \t]+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?[ \t]+\d{4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[ \t]+\d{1,2}[ \t]*(?:st|nd|rd|th)?,?[ \t]+\d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})`;
+const RATE_TOKEN_RE = String.raw`(\d{1,2}(?:\.\d{1,2})?)[ \t]*(?:%|per[ \t]*cent|percent)`;
 
-// Handles both numeric % and words ("9 percent", "18 per cent")
-const RATE_TOKEN_RE = String.raw`(\d{1,2}(?:\.\d{1,2})?)\s*(?:%|per\s*cent|percent)`;
+const NON_NAME_STOP_RE = /\b(?:date\s+of|institution|filed|filing|submitted|argued|hereby|directed|prayed|failed|states\s+that|says\s+that|the\s+suit|judgment|order|versus|decree|recovery|interest|principal|rupees|appearing|none\s+for|ex-?parte)\b/i;
+
+export function isPlausiblePersonName(raw: string): boolean {
+  const s = raw.trim();
+  if (s.length < 3 || s.length > 85) return false;
+  if (!/[A-Za-z]/.test(s)) return false;
+  if (/\d{4}/.test(s)) return false;
+  if (NON_NAME_STOP_RE.test(s)) return false;
+  return true;
+}
 
 export function normalizeLegalText(raw: string): string {
   const devanagariDigits = '०१२३४५६७८९';
@@ -107,9 +114,6 @@ export function normalizeLegalText(raw: string): string {
     .replace(/\r\n?/g, '\n');
 }
 
-/**
- * Decodes 16-char Indian eCourts CNR (supports hyphenated/spaced printouts like MHCC01-014522-2024).
- */
 export function decodeCnr(raw: string): DecodedCnr | null {
   const cleaned = normalizeLegalText(raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!/^[A-Z]{4}\d{12}$/.test(cleaned)) return null;
@@ -127,9 +131,6 @@ export function decodeCnr(raw: string): DecodedCnr | null {
   };
 }
 
-/**
- * Parses Indian English currency words ("Two Lakhs Eighty Thousand") into integer Rupees for OCR cross-validation.
- */
 export function parseIndianWordsToRupees(phrase: string): number | null {
   const ones: Record<string, number> = {
     zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
@@ -153,30 +154,13 @@ export function parseIndianWordsToRupees(phrase: string): number | null {
   let matchedAny = false;
 
   for (const w of tokens) {
-    if (w in ones) {
-      current += ones[w]!;
-      matchedAny = true;
-    } else if (w in tens) {
-      current += tens[w]!;
-      matchedAny = true;
-    } else if (w === 'hundred') {
-      current = (current || 1) * 100;
-      matchedAny = true;
-    } else if (w === 'thousand') {
-      total += (current || 1) * 1_000;
-      current = 0;
-      matchedAny = true;
-    } else if (w === 'lakh' || w === 'lakhs' || w === 'lac' || w === 'lacs') {
-      total += (current || 1) * 100_000;
-      current = 0;
-      matchedAny = true;
-    } else if (w === 'crore' || w === 'crores') {
-      total += (current || 1) * 10_000_000;
-      current = 0;
-      matchedAny = true;
-    } else if (w === 'paise' || w === 'paisa') {
-      break;
-    }
+    if (w in ones) { current += ones[w]!; matchedAny = true; }
+    else if (w in tens) { current += tens[w]!; matchedAny = true; }
+    else if (w === 'hundred') { current = (current || 1) * 100; matchedAny = true; }
+    else if (w === 'thousand') { total += (current || 1) * 1_000; current = 0; matchedAny = true; }
+    else if (w === 'lakh' || w === 'lakhs' || w === 'lac' || w === 'lacs') { total += (current || 1) * 100_000; current = 0; matchedAny = true; }
+    else if (w === 'crore' || w === 'crores') { total += (current || 1) * 10_000_000; current = 0; matchedAny = true; }
+    else if (w === 'paise' || w === 'paisa') break;
   }
   if (!matchedAny) return null;
   total += current;
@@ -266,11 +250,7 @@ export function preprocessImageForOcr(
     const g = rgba[idx + 1] ?? 255;
     const b = rgba[idx + 2] ?? 255;
     let lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-    if (highContrast) {
-      lum = lum < threshold ? 0 : 255;
-    } else {
-      lum = lum < 80 ? 0 : lum > 220 ? 255 : lum;
-    }
+    lum = highContrast ? (lum < threshold ? 0 : 255) : (lum < 80 ? 0 : lum > 220 ? 255 : lum);
     out[idx] = lum;
     out[idx + 1] = lum;
     out[idx + 2] = lum;
@@ -309,15 +289,21 @@ export function identifyDocumentType(fullText: string): PdfImportDraft['document
 
 function collectCandidates(
   pages: PageText[],
-  weightedPatterns: Array<{ re: RegExp; weight: number; confidence?: FieldConfidence }>,
+  weightedPatterns: Array<{
+    re: RegExp;
+    weight: number;
+    confidence?: FieldConfidence;
+    validate?: (val: string) => boolean;
+  }>,
 ): ScoredCandidate[] {
   const out: ScoredCandidate[] = [];
   for (const page of pages) {
-    for (const { re, weight, confidence = 'high' } of weightedPatterns) {
+    for (const { re, weight, confidence = 'high', validate } of weightedPatterns) {
       const m = re.exec(page.text);
       if (!m || !m[1]) continue;
       const val = m[1].replace(/\s+/g, ' ').replace(/[.,;:-]+$/, '').trim();
       if (!val) continue;
+      if (validate && !validate(val)) continue;
       const start = Math.max(0, m.index - 24);
       const end = Math.min(page.text.length, m.index + m[0].length + 44);
       const pageBoost = page.pageNumber <= 2 ? 4 : 0;
@@ -336,7 +322,12 @@ function collectCandidates(
 
 function pickBest(
   pages: PageText[],
-  weightedPatterns: Array<{ re: RegExp; weight: number; confidence?: FieldConfidence }>,
+  weightedPatterns: Array<{
+    re: RegExp;
+    weight: number;
+    confidence?: FieldConfidence;
+    validate?: (val: string) => boolean;
+  }>,
 ): ExtractedField<string> | null {
   const top = collectCandidates(pages, weightedPatterns)[0];
   if (!top) return null;
@@ -374,11 +365,8 @@ function findInText(
   return null;
 }
 
-/**
- * Locates Operative ORDER block (handles "O R D E R", ": O R D E R :", "FINAL ORDER").
- */
 function locateOperativeOrder(pages: PageText[]): { text: string; pageNumber: number; usedOcr: boolean } | null {
-  const orderRe = /(?:^|\n)\s*:?\s*(?:FINAL\s+)?O\s*R\s*D\s*E\s*R\s*:?\s*(?:\n|$)/i;
+  const orderRe = /(?:^|\n)[ \t]*:?[ \t]*(?:FINAL[ \t]+)?O[ \t]*R[ \t]*D[ \t]*E[ \t]*R[ \t]*:?[ \t]*(?:\n|$)/i;
   for (let i = pages.length - 1; i >= 0; i--) {
     const p = pages[i]!;
     const idx = p.text.search(orderRe);
@@ -404,35 +392,35 @@ function parseCauseTitleParties(pages: PageText[]): {
   const causeText = headerPages.map((p) => p.text).join('\n');
   const usedOcr = headerPages.some((p) => p.usedOcr);
 
-  const versusMatch = /\n\s*(?:V\s*E\s*R\s*S\s*U\s*S|Versus|V\/s\.?|Vs\.?)\s*\n/i.exec(causeText);
+  const versusMatch = /\n[ \t]*(?:V[ \t]*E[ \t]*R[ \t]*S[ \t]*U[ \t]*S|Versus|V\/s\.?|Vs\.?)[ \t]*\n/i.exec(causeText);
   if (!versusMatch) return result;
 
   const beforeVs = causeText.slice(0, versusMatch.index);
   const afterVsFull = causeText.slice(versusMatch.index + versusMatch[0].length);
-  const defEndIdx = afterVsFull.search(/(?:\.{2,}\s*Defendants?\b|\bAppearances?\b|\bCORAM\b|:?\s*J\s*U\s*D\s*G\s*M\s*E\s*N\s*T\s*:?|\bLd\.?\s*Adv)/i);
+  const defEndIdx = afterVsFull.search(/(?:\.{2,}[ \t]*Defendants?\b|\bAppearances?\b|\bCORAM\b|:?[ \t]*J[ \t]*U[ \t]*D[ \t]*G[ \t]*M[ \t]*E[ \t]*N[ \t]*T[ \t]*:?|\bLd\.?[ \t]*Adv)/i);
   const defBlock = defEndIdx > 0 ? afterVsFull.slice(0, defEndIdx) : afterVsFull.slice(0, 950);
 
-  const plStartMatch = /(?:CNR\s*(?:No\.?)?[^\n]*\n|(?:SUIT|DARKHAST|APPLICATION)\s+NO\.?[^\n]*\n|Between\s*:?\s*\n)/gi;
+  const plStartMatch = /(?:CNR[ \t]*(?:No\.?)?[^\n]*\n|(?:SUIT|DARKHAST|APPLICATION)[ \t]+NO\.?[^\n]*\n|Between[ \t]*:?[ \t]*\n)/gi;
   let plStart = 0;
   let pm: RegExpExecArray | null;
   while ((pm = plStartMatch.exec(beforeVs)) !== null) {
     plStart = pm.index + pm[0].length;
   }
-  const plBlockRaw = beforeVs.slice(plStart).replace(/\.{2,}\s*Plaintiffs?(?:\s*\/\s*Decree\s+Holder)?\b[\s\S]*$/i, '').trim();
+  const plBlockRaw = beforeVs.slice(plStart).replace(/\.{2,}[ \t]*Plaintiffs?(?:[ \t]*\/[ \t]*Decree[ \t]+Holder)?\b[\s\S]*$/i, '').trim();
 
   const pickPartyName = (block: string): string | null => {
     const lines = block
       .split('\n')
       .map((l) => l.trim())
-      .filter((l) => l.length >= 3 && !/^(?:IN\s+THE|BEFORE|CORAM|CNR|CASE|SUIT|AT\s+MUMBAI|AT\s+GREATER|\d+\.|OR\b|Exhibit)/i.test(l));
+      .filter((l) => l.length >= 3 && !/^(?:IN[ \t]+THE|BEFORE|CORAM|CNR|CASE|SUIT|AT[ \t]+MUMBAI|AT[ \t]+GREATER|\d+\.|OR\b|Exhibit|BOMBAY[ \t]+CITY)/i.test(l));
     for (const line of lines) {
       const cleaned = line
-        .replace(/^(?:\d+\s*[.)]\s*)/, '')
-        .replace(/,?\s*(?:Age|Aged|Adult|Occ(?:upation)?|R\/at|Residing)[\s\S]*$/i, '')
-        .replace(/\.{2,}\s*(?:Plaintiff|Defendant|Decree\s+Holder|Judgment\s+Debtor)[\s\S]*$/i, '')
+        .replace(/^(?:\d+[ \t]*[.)][ \t]*)/, '')
+        .replace(/,?[ \t]*(?:Age|Aged|Adult|Occ(?:upation)?|R\/at|Residing)[\s\S]*$/i, '')
+        .replace(/\.{2,}[ \t]*(?:Plaintiff|Defendant|Decree[ \t]+Holder|Judgment[ \t]+Debtor)[\s\S]*$/i, '')
         .replace(/[.,;:]+$/, '')
         .trim();
-      if (cleaned.length >= 3 && /[A-Za-z]/.test(cleaned)) return cleaned;
+      if (isPlausiblePersonName(cleaned)) return cleaned;
     }
     return null;
   };
@@ -447,11 +435,11 @@ function parseCauseTitleParties(pages: PageText[]): {
     };
   }
   const plAddr = findInText(plBlockRaw, 1, usedOcr, [
-    /(?:Residing\s+at|R\/at|R\/o|Address)[:\s,-]+([^\n]{6,200}(?:\n(?![.\s]*Plaintiff)[^\n]{3,120})?)/i,
+    /(?:Residing[ \t]+at|R\/at|R\/o|Address)[ \t]*[:,-]?[ \t]+([^\n]{6,200}(?:\n(?![.\s]*Plaintiff)[^\n]{3,120})?)/i,
   ], 'check');
   if (plAddr) result.plaintiffAddress = plAddr;
   const plOcc = findInText(plBlockRaw, 1, usedOcr, [
-    /(?:Occ(?:upation)?|Business|Service)[:\s.-]+([^\n,]{3,60})/i,
+    /(?:Occ(?:upation)?|Business|Service)[ \t]*[:.-][ \t]*([^\n,]{3,60})/i,
   ], 'check');
   if (plOcc) result.plaintiffOccupation = plOcc;
 
@@ -465,15 +453,15 @@ function parseCauseTitleParties(pages: PageText[]): {
     };
   }
   const defHome = findInText(defBlock, 1, usedOcr, [
-    /(?:Home\s+Address|Residential\s+Address|Residing\s+at|R\/at|R\/o)[:\s,-]+([^\n]{6,200}(?:\n(?!Office|Working|Employed)[^\n]{3,120})?)/i,
+    /(?:Home[ \t]+Address|Residential[ \t]+Address|Residing[ \t]+at|R\/at|R\/o)[ \t]*[:,-]?[ \t]+([^\n]{6,200}(?:\n(?!Office|Working|Employed)[^\n]{3,120})?)/i,
   ], 'check');
   if (defHome) result.defendantHomeAddress = defHome;
   const defOff = findInText(defBlock, 1, usedOcr, [
-    /(?:Office\s+Address|Office\s+at|Working\s+(?:as|at)|Employed\s+at|Service\s+at|Also\s+at)[:\s,-]+([^\n]{6,200})/i,
+    /(?:Office[ \t]+Address|Office[ \t]+at|Working[ \t]+(?:as|at)|Employed[ \t]+at|Service[ \t]+at|Also[ \t]+at)[ \t]*[:,-]?[ \t]+([^\n]{6,200})/i,
   ], 'check');
   if (defOff) result.defendantOfficeAddress = defOff;
   const defOcc = findInText(defBlock, 1, usedOcr, [
-    /(?:Occ(?:upation)?|Designation|Service)[:\s.-]+([^\n,]{3,60})/i,
+    /(?:Occ(?:upation)?|Designation|Service)[ \t]*[:.-][ \t]*([^\n,]{3,60})/i,
   ], 'check');
   if (defOcc) result.defendantOccupation = defOcc;
 
@@ -486,7 +474,7 @@ export function extractRecoveryRowsFromPages(
 ): RecoveryRowExtracted[] {
   const rows: RecoveryRowExtracted[] = [];
   const seenInDoc = new Set<string>();
-  const rowRe = /(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})[^\n\r]{0,90}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)(?:[^\n\r]{0,70}?(?:Ref|UTR|Challan|Receipt|No\.?)[:\s#-]*([A-Za-z0-9/_-]+))?/gi;
+  const rowRe = /(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})[^\n\r]{0,90}?(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)(?:[^\n\r]{0,70}?(?:Ref|UTR|Challan|Receipt|No\.?)[ \t]*[:#-]?[ \t]*([A-Za-z0-9/_-]+))?/gi;
 
   for (const rawPage of pages) {
     const text = normalizeLegalText(rawPage.text);
@@ -530,16 +518,16 @@ export function extractRecoveryRowsFromPages(
 export function extractSalarySlipFromPages(pages: PageText[]): SalarySlipExtraction {
   const normPages = pages.map((p) => ({ ...p, text: normalizeLegalText(p.text) }));
   const monthField = pickBest(normPages, [
-    { re: /(?:Salary\s+Month|Pay\s+Period|For\s+the\s+Month\s+of)[:\s-]+([A-Za-z]+\s+\d{4}|\d{4}-\d{2})/i, weight: 90 },
+    { re: /(?:Salary[ \t]+Month|Pay[ \t]+Period|For[ \t]+the[ \t]+Month[ \t]+of)[ \t]*[:\-][ \t]*([A-Za-z]+[ \t]+\d{4}|\d{4}-\d{2})/i, weight: 90 },
   ]);
   const netRaw = pickBest(normPages, [
-    { re: /(?:Net\s+Pay|Net\s+Salary|Take\s+Home)[:\s-]+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 90 },
+    { re: /(?:Net[ \t]+Pay|Net[ \t]+Salary|Take[ \t]+Home)[ \t]*[:\-][ \t]*(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 90 },
   ]);
   const employer = pickBest(normPages, [
-    { re: /(?:Employer|Company|Organisation|Organization|Office\s+Name)[:\s-]+([^\n\r]{3,90})/i, weight: 85 },
+    { re: /(?:Employer|Company|Organisation|Organization|Office[ \t]+Name)[ \t]*[:\-][ \t]*([^\n\r]{3,90})/i, weight: 85 },
   ]);
   const dept = pickBest(normPages, [
-    { re: /(?:Department|Dept\.?)[:\s-]+([^\n\r]{2,80})/i, weight: 85 },
+    { re: /(?:Department|Dept\.?)[ \t]*[:\-][ \t]*([^\n\r]{2,80})/i, weight: 85 },
   ]);
 
   let netSalaryPaise: ExtractedField<number> | null = null;
@@ -557,7 +545,8 @@ export function extractSalarySlipFromPages(pages: PageText[]): SalarySlipExtract
 
 function normalizeSuitTypeLabel(raw: string): string {
   const s = raw.replace(/\s+/g, ' ').trim();
-  if (/^s\.?c\.?\s*suit$/i.test(s)) return 'Short Cause Suit';
+  if (/^s\.?c\.?[ \t]*suit$/i.test(s)) return 'Short Cause Suit';
+  if (/^sum\.?[ \t]*suit$/i.test(s)) return 'Summary Suit';
   if (/^s\.?c\.?s\.?$/i.test(s)) return 'Special Civil Suit';
   if (/^r\.?c\.?s\.?$/i.test(s)) return 'Regular Civil Suit';
   return s
@@ -567,7 +556,7 @@ function normalizeSuitTypeLabel(raw: string): string {
 }
 
 /**
- * Super-Intelligent 13-Section Indian Civil Court Extractor v3.0 (Multi-Candidate Scored Engine).
+ * Super-Intelligent 13-Section Indian Civil Court Extractor v3.1 (Zero Newline-Bleed + Semantic Guard).
  */
 export async function buildPdfImportDraft(params: {
   pages: PageText[];
@@ -593,16 +582,16 @@ export async function buildPdfImportDraft(params: {
     ? pages.map((p) => {
         if (p.pageNumber < operativeOrder.pageNumber) return p;
         if (p.pageNumber === operativeOrder.pageNumber) {
-          const idx = p.text.search(/(?:^|\n)\s*:?\s*(?:FINAL\s+)?O\s*R\s*D\s*E\s*R\s*:?\s*(?:\n|$)/i);
+          const idx = p.text.search(/(?:^|\n)[ \t]*:?[ \t]*(?:FINAL[ \t]+)?O[ \t]*R[ \t]*D[ \t]*E[ \t]*R[ \t]*:?[ \t]*(?:\n|$)/i);
           return idx >= 0 ? { ...p, text: p.text.slice(0, idx) } : p;
         }
         return { ...p, text: '' };
       })
     : pages;
 
-  // 1. Case Identity — CNR (supports hyphenated MHCC01-000202-2018 & compact MHCC010145222024)
+  // 1. Case Identity — CNR
   const rawCnr = pickBest(pages, [
-    { re: /(?:CNR\s*(?:No\.?|Number)?\s*[:.-]*\s*)([A-Z]{4}\s*-?\s*\d{2}\s*-?\s*\d{6}\s*-?\s*\d{4})/i, weight: 100 },
+    { re: /(?:CNR[ \t]*(?:No\.?|Number)?[ \t]*[:.-]*[ \t]*)([A-Z]{4}[ \t]*-?[ \t]*\d{2}[ \t]*-?[ \t]*\d{6}[ \t]*-?[ \t]*\d{4})/i, weight: 100 },
     { re: /\b([A-Z]{4}\d{12})\b/, weight: 85 },
   ]);
   let decodedCnr: DecodedCnr | null = null;
@@ -616,37 +605,38 @@ export async function buildPdfImportDraft(params: {
     }
   }
 
-  // Case Number (supports "NO.797 OF 2019", "NO. 847 OF 2024", "Case No: SCS/247/2024", "EXECUTION APPLICATION NO. 502 OF 2017")
+  // Case Number (supports "SUMMARY SUIT NO. 847 OF 2024", "SUMMARY SUIT NO.797 OF 2019", "S.C. SUIT NO. 847/2024", "Case No: SCS/247/2024")
   setField('caseNumber', pickBest(pages, [
-    { re: /(?:Case\s*No\.?)[:\s-]+([A-Za-z0-9./-]+(?:\s+of\s+\d{4})?)/i, weight: 95 },
-    { re: /\b((?:Commercial\s+)?(?:Summary|Special|Regular|Short\s+Cause)\s+(?:Civil\s+)?Suit\s*(?:No\.?|Number)?\s*[:.-]?\s*\d+\s*(?:of|\/)\s*\d{4})/i, weight: 92 },
-    { re: /\b((?:S\.?C\.?\s*Suit|R\.?C\.?S\.?|S\.?C\.?S\.?|Regular\s+Darkhast|Special\s+Darkhast|Execution\s+Application)\s*(?:No\.?|Number)?\s*[:.-]?\s*\d+\s*(?:of|\/)\s*\d{4})/i, weight: 90 },
-    { re: /(?:Suit\s*No\.?|SCS\s*No\.?|RCS\s*No\.?)[:\s-]+([A-Za-z0-9./-]+(?:\s+of\s+\d{4})?)/i, weight: 75 },
+    { re: /(?:Case[ \t]*No\.?)[ \t]*[:\-][ \t]*([A-Za-z0-9./-]+(?:[ \t]+of[ \t]+\d{4})?)/i, weight: 95 },
+    { re: /\b((?:Commercial[ \t]+)?(?:Summary|Sum\.?|Special|Regular|Short[ \t]+Cause)[ \t]+(?:Civil[ \t]+)?Suit[ \t]*(?:No\.?|Number)?[ \t]*[:.-]?[ \t]*\d+[ \t]*(?:of|\/)[ \t]*\d{4})/i, weight: 92 },
+    { re: /\b((?:S\.?C\.?[ \t]*Suit|R\.?C\.?S\.?|S\.?C\.?S\.?|Regular[ \t]+Darkhast|Special[ \t]+Darkhast|Execution[ \t]+Application|Execution[ \t]+Darkhast)[ \t]*(?:No\.?|Number)?[ \t]*[:.-]?[ \t]*\d+[ \t]*(?:of|\/)[ \t]*\d{4})/i, weight: 90 },
+    { re: /(?:Suit[ \t]*No\.?|SCS[ \t]*No\.?|RCS[ \t]*No\.?)[ \t]*[:\-]?[ \t]*([A-Za-z0-9./-]+(?:[ \t]+of[ \t]+\d{4})?)/i, weight: 75 },
   ]));
 
   const rawCaseType = pickBest(pages, [
-    { re: /(?:Case\s*Type|Nature\s+of\s+Suit)[:\s-]+([^\n\r]{3,60}?)(?=\s{2,}|Case\s*No|\n|$)/i, weight: 95 },
-    { re: /\b(Commercial\s+Summary\s+Suit|Summary\s+Civil\s+Suit|Summary\s+Suit|Special\s+Civil\s+Suit|Regular\s+Civil\s+Suit|Short\s+Cause\s+Suit|Commercial\s+Suit|Execution\s+Darkhast|Regular\s+Darkhast|Special\s+Darkhast|Execution\s+Application)\b/i, weight: 88 },
+    { re: /(?:Case[ \t]*Type|Nature[ \t]+of[ \t]+Suit)[ \t]*[:\-][ \t]*([^\n\r]{3,60}?)(?=[ \t]{2,}|Case[ \t]*No|\n|$)/i, weight: 95 },
+    { re: /\b(Commercial[ \t]+Summary[ \t]+Suit|Summary[ \t]+Civil[ \t]+Suit|Summary[ \t]+Suit|Sum\.?[ \t]+Suit|Special[ \t]+Civil[ \t]+Suit|Regular[ \t]+Civil[ \t]+Suit|Short[ \t]+Cause[ \t]+Suit|S\.?C\.?[ \t]+Suit|Commercial[ \t]+Suit|Execution[ \t]+Darkhast|Regular[ \t]+Darkhast|Special[ \t]+Darkhast|Execution[ \t]+Application)\b/i, weight: 88 },
   ]);
   if (rawCaseType) {
     setField('caseType', { ...rawCaseType, value: normalizeSuitTypeLabel(rawCaseType.value) });
   }
 
   setField('filingDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Filing\s*Date|Date\s+of\s+Filing|Date\s+of\s+Institution|Instituted\s+on|Presented\s+on|Suit\s+filed\s+on|Filed\s+on)[:\s-]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:Filing[ \t]*Date|Date[ \t]+of[ \t]+Filing|Date[ \t]+of[ \t]+Institution|Date[ \t]+of[ \t]+Presentation|Instituted[ \t]+on|Presented[ \t]+on|Lodged[ \t]+on|Suit[ \t]+(?:filed|lodged)[ \t]+on|Filed[ \t]+on)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
   ]));
   setField('registrationDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Registration\s*Date|Date\s+of\s+Registration|Registered\s+on)[:\s-]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:Registration[ \t]*Date|Date[ \t]+of[ \t]+Registration|Registered[ \t]+on)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
   ]));
 
-  // 2. Court Details (Mumbai City Civil Court at Greater Bombay / Mumbai + CNR establishment decoder fallback)
+  // 2. Court Details (text match first + CNR Establishment Code auto-fallback)
   const rawCourt = pickBest(pages, [
-    { re: /(?:IN\s+THE\s+COURT\s+OF\s+(?:THE\s+)?)([^\n\r]{5,110}(?:\n\s*(?:AT|FOR)\s+[A-Za-z ,]{3,45})?)/i, weight: 95 },
-    { re: /\bIN\s+THE\s+((?:HON'?BLE\s+)?(?:BOMBAY\s+)?(?:CITY\s+CIVIL|SMALL\s+CAUSES|HIGH|DISTRICT|COMMERCIAL)\s+COURT[^\n\r]{0,90}(?:\n\s*(?:AT|FOR)\s+[A-Za-z ,]{3,45})?)/i, weight: 92 },
-    { re: /(?:Court\s*Name)[:\s-]+([^\n\r]{5,110})/i, weight: 88 },
+    { re: /(?:IN[ \t]+THE[ \t]+COURT[ \t]+OF[ \t]+(?:THE[ \t]+)?)([^\n\r]{5,110}(?:\n[ \t]*(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45})?)/i, weight: 95 },
+    { re: /\bIN[ \t]+THE[ \t]+((?:HON'?BLE[ \t]+)?(?:BOMBAY[ \t]+)?(?:CITY[ \t]+CIVIL|SMALL[ \t]+CAUSES|HIGH|DISTRICT|COMMERCIAL)[ \t]+COURT[^\n\r]{0,90}(?:\n[ \t]*(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45})?)/i, weight: 92 },
+    { re: /(?:Court[ \t]*Name)[ \t]*[:\-][ \t]*([^\n\r]{5,110})/i, weight: 88 },
+    { re: /\b((?:BOMBAY[ \t]+)?CITY[ \t]+CIVIL[ \t]+COURT(?:[ \t]+(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45}|,[ \t]*[A-Za-z ]{3,35})?)/i, weight: 78 },
   ]);
   if (rawCourt) {
-    setField('courtName', { ...rawCourt, value: rawCourt.value.replace(/^HON'?BLE\s+/i, '').trim() });
+    setField('courtName', { ...rawCourt, value: rawCourt.value.replace(/^HON'?BLE[ \t]+/i, '').trim() });
   } else if (decodedCnr?.courtName && fields['cnr']) {
     setField('courtName', {
       value: decodedCnr.courtName,
@@ -657,39 +647,59 @@ export async function buildPdfImportDraft(params: {
   }
 
   setField('courtroom', pickBest(pages, [
-    { re: /\(\s*C\.?\s*R\.?\s*NO\.?\s*[:.-]?\s*([A-Za-z0-9-]{1,20})\s*\)/i, weight: 95 },
-    { re: /(?:Court\s*Room(?:\s*No\.?)?|C\.?\s*R\.?\s*No\.?)[:\s.-]+([A-Za-z0-9-]{1,20})/i, weight: 90 },
+    { re: /\([ \t]*C\.?[ \t]*R\.?[ \t]*NO\.?[ \t]*[:.-]?[ \t]*([A-Za-z0-9-]{1,20})[ \t]*\)/i, weight: 95 },
+    { re: /(?:Court[ \t]*Room(?:[ \t]*No\.?)?|C\.?[ \t]*R\.?[ \t]*No\.?)[ \t]*[:.-][ \t]*([A-Za-z0-9-]{1,20})/i, weight: 90 },
   ]));
 
   const rawJudge = pickBest(pages, [
-    { re: /(?:CORAM|Before)\s*[:.-]\s*(?:(?:HIS|HER)\s+HONOUR\s+JUDGE\.?\s*)?(?:Hon'?ble\s+)?(?:Shri\.?\s*|Smt\.?\s*|Justice\s+|Judge\s+)?([A-Z][A-Za-z.\s]{3,55}?)(?=\s*(?:\(?\s*C\.?R\.?|COURT\s+ROOM|Ad-?hoc|DATE\s*:|$|\n))/i, weight: 96 },
-    { re: /(?:Hon'?ble\s+(?:Shri\.?\s*|Smt\.?\s*|Justice\s+|Judge\s+)|Presiding\s+Officer)[:\s-]+([^\n\r]{3,75})/i, weight: 88 },
-    { re: /\(\s*([A-Z][A-Za-z.\s]{4,50})\s*\)\s*\n\s*(?:Judge|Ad-?hoc\s+Judge|Civil\s+Judge|Principal\s+Judge)/, weight: 82 },
+    {
+      re: /(?:CORAM|Before)[ \t]*[:.-][ \t]*(?:(?:HIS|HER)[ \t]+HONOUR[ \t]+JUDGE\.?[ \t]*)?(?:Hon'?ble[ \t]+)?(?:Shri\.?[ \t]*|Smt\.?[ \t]*|Justice[ \t]+|Judge[ \t]+)?([A-Z][A-Za-z. \t]{3,55}?)(?=[ \t]*(?:\(?[ \t]*C\.?R\.?|COURT[ \t]+ROOM|Ad-?hoc|DATE[ \t]*:|$|\n))/i,
+      weight: 96,
+      validate: isPlausiblePersonName,
+    },
+    {
+      re: /(?:Hon'?ble[ \t]+(?:Shri\.?[ \t]*|Smt\.?[ \t]*|Justice[ \t]+|Judge[ \t]+)|Presiding[ \t]+Officer)[ \t]*[:\-]?[ \t]*([A-Z][A-Za-z. \t]{3,60}?)(?=[ \t]{2,}|,|\n|$)/i,
+      weight: 88,
+      validate: isPlausiblePersonName,
+    },
+    {
+      re: /\([ \t]*([A-Z][A-Za-z. \t]{4,50})[ \t]*\)[ \t]*\n[ \t]*(?:Judge|Ad-?hoc[ \t]+Judge|Civil[ \t]+Judge|Principal[ \t]+Judge)/,
+      weight: 84,
+      validate: isPlausiblePersonName,
+    },
   ]);
   if (rawJudge) {
     setField('judgeName', {
       ...rawJudge,
-      value: rawJudge.value.replace(/^(?:(?:HIS|HER)\s+HONOUR\s+JUDGE\.?\s*|Hon'?ble\s+|Shri\.?\s*|Smt\.?\s*|Judge\s+)+/i, '').trim(),
+      value: rawJudge.value.replace(/^(?:(?:HIS|HER)[ \t]+HONOUR[ \t]+JUDGE\.?[ \t]*|Hon'?ble[ \t]+|Shri\.?[ \t]*|Smt\.?[ \t]*|Judge[ \t]+)+/i, '').trim(),
     });
   }
 
   setField('jurisdiction', pickBest(pages, [
-    { re: /(?:Jurisdiction|District)[:\s-]+([^\n\r]{3,60})/i, weight: 90, confidence: 'check' },
-    { re: /\b(?:AT|FOR)\s+(GREATER\s+BOMBAY|GREATER\s+MUMBAI|BOMBAY|MUMBAI|THANE|PUNE|NAVI\s+MUMBAI)\b/i, weight: 75, confidence: 'check' },
+    { re: /(?:Jurisdiction|District)[ \t]*[:\-][ \t]*([^\n\r]{3,60})/i, weight: 90, confidence: 'check' },
+    { re: /\b(?:AT|FOR)[ \t]+(GREATER[ \t]+BOMBAY|GREATER[ \t]+MUMBAI|BOMBAY|MUMBAI|THANE|PUNE|NAVI[ \t]+MUMBAI)\b/i, weight: 75, confidence: 'check' },
   ]));
 
-  // 3 & 4. Plaintiff & Defendant (explicit labels + real Indian Versus Cause Title blocks)
+  // 3 & 4. Plaintiff & Defendant (mandatory colon/dash for labeled lines + Versus Cause Title)
   setField('plaintiffName', pickBest(pages, [
-    { re: /(?:^|\n)\s*Plaintiff(?:\s*Name)?[:\s-]+([^\n\r,]{3,90})/i, weight: 92 },
+    {
+      re: /(?:^|\n)[ \t]*Plaintiff(?:[ \t]*Name)?[ \t]*[:\-][ \t]*([^\n\r,]{3,90}?)(?=[ \t]{2,}|\n|$)/i,
+      weight: 92,
+      validate: isPlausiblePersonName,
+    },
   ]));
   setField('defendantName', pickBest(pages, [
-    { re: /(?:^|\n)\s*(?:Defendant(?:\s*Name)?|Judgment\s+Debtor)[:\s-]+([^\n\r,]{3,90})/i, weight: 92 },
+    {
+      re: /(?:^|\n)[ \t]*(?:Defendant(?:[ \t]*Name)?|Judgment[ \t]+Debtor)[ \t]*[:\-][ \t]*([^\n\r,]{3,90}?)(?=[ \t]{2,}|\n|$)/i,
+      weight: 92,
+      validate: isPlausiblePersonName,
+    },
   ]));
   setField('defendantHomeAddress', pickBest(pages, [
-    { re: /(?:Defendant|Judgment\s+Debtor)[\s\S]{0,220}?(?:Home\s+Address|Residing\s+at|Residential\s+Address)[:\s-]+([^\n\r]{6,180})/i, weight: 85, confidence: 'check' },
+    { re: /(?:Defendant|Judgment[ \t]+Debtor)[\s\S]{0,220}?(?:Home[ \t]+Address|Residing[ \t]+at|Residential[ \t]+Address)[ \t]*[:\-][ \t]*([^\n\r]{6,180})/i, weight: 85, confidence: 'check' },
   ]));
   setField('defendantOfficeAddress', pickBest(pages, [
-    { re: /(?:Office\s+Address|Working\s+at|Employed\s+at)[:\s-]+([^\n\r]{6,180})/i, weight: 85, confidence: 'check' },
+    { re: /(?:Office[ \t]+Address|Working[ \t]+at|Employed[ \t]+at)[ \t]*[:\-][ \t]*([^\n\r]{6,180})/i, weight: 85, confidence: 'check' },
   ]));
 
   const causeParties = parseCauseTitleParties(pages);
@@ -701,27 +711,39 @@ export async function buildPdfImportDraft(params: {
   setField('defendantOfficeAddress', causeParties.defendantOfficeAddress);
   setField('defendantOccupation', causeParties.defendantOccupation);
 
-  // 5. Advocate
+  // 5. Advocate (strict same-line colon/dash OR prefix "Mr. X, Advocate for the Plaintiff")
   setField('advocateName', pickBest(pages, [
-    { re: /(?:Advocate\s+for\s+(?:the\s+)?Plaintiff|Ld\.?\s*Adv\.?\s+for\s+(?:the\s+)?Plaintiff)[:\s-]+([^\n\r]{3,80}?)(?=\s{2,}|Mobile|Phone|\n|$)/i, weight: 95 },
-    { re: /(?:Mr\.?|Ms\.?|Mrs\.?|Shri\.?|Adv\.?)\s+([A-Z][A-Za-z.\s]{2,55}),?\s+(?:learned\s+counsel|Ld\.?\s*Advocate|Advocate)\s+(?:appearing\s+)?for\s+(?:the\s+)?Plaintiff/i, weight: 92 },
-    { re: /(?:Advocate(?:\s*Name)?|Ld\.?\s+Adv\.?)[:\s-]+([^\n\r]{3,80}?)(?=\s{2,}|Mobile|Phone|\n|$)/i, weight: 78 },
+    {
+      re: /(?:Advocate[ \t]+for[ \t]+(?:the[ \t]+)?Plaintiff|Ld\.?[ \t]*Adv\.?[ \t]+for[ \t]+(?:the[ \t]+)?Plaintiff|For[ \t]+(?:the[ \t]+)?Plaintiff)[ \t]*[:\-][ \t]*([^\n\r]{3,75}?)(?=[ \t]{2,}|Mobile|Phone|\n|$)/i,
+      weight: 95,
+      validate: isPlausiblePersonName,
+    },
+    {
+      re: /(?:Mr\.?|Ms\.?|Mrs\.?|Shri\.?|Smt\.?|Adv\.?)[ \t]+([A-Z][A-Za-z. \t]{2,55}),?[ \t]+(?:i\/b[ \t]+[A-Za-z. \t&]{2,40},?[ \t]+)?(?:learned[ \t]+counsel|Ld\.?[ \t]*Advocate|Advocate)[ \t]+(?:appearing[ \t]+)?for[ \t]+(?:the[ \t]+)?Plaintiff/i,
+      weight: 94,
+      validate: isPlausiblePersonName,
+    },
+    {
+      re: /(?:^|\n)[ \t]*(?:Advocate(?:[ \t]*Name)?|Ld\.?[ \t]+Adv\.?)[ \t]*[:\-][ \t]*([^\n\r]{3,75}?)(?=[ \t]{2,}|Mobile|Phone|\n|$)/i,
+      weight: 78,
+      validate: isPlausiblePersonName,
+    },
   ]));
   setField('advocateContact', pickBest(pages, [
-    { re: /Advocate[\s\S]{0,140}?(?:Mob(?:ile)?|Phone|Contact)[:\s-]*([+\d\s-]{10,16})/i, weight: 85, confidence: 'check' },
+    { re: /Advocate[\s\S]{0,140}?(?:Mob(?:ile)?|Phone|Contact)[ \t]*[:\-]?[ \t]*([+\d \t-]{10,16})/i, weight: 85, confidence: 'check' },
   ]));
 
-  // 6. Loan (Body narration only — never confused with Operative Order terms)
+  // 6. Loan (Body narration only)
   setField('loanDate', pickBest(bodyPages, [
-    { re: new RegExp(String.raw`(?:Loan\s*Date|Date\s+of\s+Loan|Promissory\s+Note\s+dated|Demand\s+Promissory\s+Note\s+dated|Loan\s+Agreement\s+dated|Advanced\s+(?:on|dated)|Lent\s+(?:on|dated))[:\s-]+(${DATE_TOKEN_RE})`, 'i'), weight: 92 },
+    { re: new RegExp(String.raw`(?:Loan[ \t]*Date|Date[ \t]+of[ \t]+Loan|Promissory[ \t]+Note[ \t]+dated|Demand[ \t]+Promissory[ \t]+Note[ \t]+dated|Loan[ \t]+Agreement[ \t]+dated|Advanced[ \t]+(?:on|dated)|Lent[ \t]+(?:on|dated)|Disbursed[ \t]+on)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 92 },
   ]));
   setField('originalPrincipal', pickBest(bodyPages, [
-    { re: /(?:Original\s+Principal|Principal\s+(?:Loan\s+)?(?:Sum|Amount)(?:\s+of)?|Mool\s+Muddal|Hand\s+Loan\s+of|Loan\s+Amount(?:\s+of)?|Advanced\s+(?:a\s+)?(?:hand\s+loan|sum|amount)\s+of)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 95 },
-    { re: /(?:Original\s+Principal|Principal\s+Amount|Loan\s+Amount)[:\s-]+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 88 },
+    { re: /(?:Original[ \t]+Principal|Principal[ \t]+(?:Loan[ \t]+)?(?:Sum|Amount)(?:[ \t]+of)?|Mool[ \t]+Muddal|Hand[ \t]+Loan[ \t]+of|Loan[ \t]+Amount(?:[ \t]+of)?|Advanced[ \t]+(?:a[ \t]+)?(?:hand[ \t]+loan|sum|amount)[ \t]+of)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 95 },
+    { re: /(?:Original[ \t]+Principal|Principal[ \t]+Amount|Loan[ \t]+Amount)[ \t]*[:\-][ \t]*(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 88 },
   ]));
   const rawOrigRate = pickBest(bodyPages, [
-    { re: new RegExp(String.raw`(?:Agreement\s+Interest|Original\s+Interest|Contractual\s+Interest|Agreed\s+(?:Rate\s+of\s+)?Interest)[^\n\r]{0,35}?${RATE_TOKEN_RE}`, 'i'), weight: 95 },
-    { re: new RegExp(String.raw`(?:interest\s+(?:@|at\s+the\s+rate\s+of))\s*${RATE_TOKEN_RE}\s*(?:p\.?a\.?|per\s+annum)`, 'i'), weight: 86 },
+    { re: new RegExp(String.raw`(?:Agreement[ \t]+Interest|Original[ \t]+Interest|Contractual[ \t]+Interest|Agreed[ \t]+(?:Rate[ \t]+of[ \t]+)?Interest)[^\n\r]{0,35}?${RATE_TOKEN_RE}`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:interest[ \t]+(?:@|at[ \t]+the[ \t]+rate[ \t]+of))[ \t]*${RATE_TOKEN_RE}[ \t]*(?:p\.?a\.?|per[ \t]+annum)`, 'i'), weight: 86 },
   ]);
   if (rawOrigRate) {
     setField('agreementInterestRate', { ...rawOrigRate, value: normalizeRateDisplay(`${rawOrigRate.value}%`) });
@@ -729,63 +751,63 @@ export async function buildPdfImportDraft(params: {
 
   // 7. Claim
   setField('claimedAmount', pickBest(pages, [
-    { re: /(?:Claim(?:ed)?\s+Amount|Suit\s+Claim|Total\s+Claim|Recovery\s+of\s+(?:a\s+)?(?:total\s+)?(?:sum|amount)\s+of)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 94 },
+    { re: /(?:Claim(?:ed)?[ \t]+Amount|Suit[ \t]+Claim|Total[ \t]+Claim|Recovery[ \t]+of[ \t]+(?:a[ \t]+)?(?:total[ \t]+)?(?:sum|amount)[ \t]+of)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 94 },
   ]));
   setField('interestClaimed', pickBest(bodyPages, [
-    { re: /(?:Interest\s+Claimed|Accrued\s+Interest|Towards\s+Interest)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 88, confidence: 'check' },
+    { re: /(?:Interest[ \t]+Claimed|Accrued[ \t]+Interest|Towards[ \t]+Interest)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 88, confidence: 'check' },
   ]));
   setField('claimCalculationDate', pickBest(bodyPages, [
-    { re: new RegExp(String.raw`(?:Claim\s+Calculation\s+Date|Calculated\s+up\s*to|Interest\s+till)[:\s-]+(${DATE_TOKEN_RE})`, 'i'), weight: 85, confidence: 'check' },
+    { re: new RegExp(String.raw`(?:Claim[ \t]+Calculation[ \t]+Date|Calculated[ \t]+up[ \t]*to|Interest[ \t]+till)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 85, confidence: 'check' },
   ]));
 
   // 8 & 9. Judgment & Decree (PRIORITIZE Operative : O R D E R : block)
   if (operativeOrder) {
     setField('judgmentResult', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      /(?:Suit\s+(?:No\.?\s*[\d/of\s]+\s+)?is\s+(?:hereby\s+)?)((?:Ex-?parte\s+)?(?:Partly\s+)?Decreed(?:\s+with\s+costs)?|Dismissed)/i,
-      /\b((?:Ex-?parte\s+)?(?:Partly\s+)?Decreed(?:\s+with\s+costs)?|Dismissed)\b/i,
+      /(?:Suit[ \t]+(?:No\.?[ \t]*[\d/of \t]+[ \t]+)?is[ \t]+(?:hereby[ \t]+)?)((?:Ex-?parte[ \t]+)?(?:Partly[ \t]+)?Decreed(?:[ \t]+with[ \t]+costs)?|Dismissed)/i,
+      /\b((?:Ex-?parte[ \t]+)?(?:Partly[ \t]+)?Decreed(?:[ \t]+with[ \t]+costs)?|Dismissed)\b/i,
     ]));
     setField('awardedAmount', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      /(?:do\s+pay\s+to\s+the\s+plaintiff|directed\s+to\s+pay|awarded\s+amount|decreetal\s+amount|sum\s+of)[^\n\r]{0,30}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i,
+      /(?:do[ \t]+pay[ \t]+to[ \t]+the[ \t]+plaintiff|directed[ \t]+to[ \t]+pay|awarded[ \t]+amount|decreetal[ \t]+amount|sum[ \t]+of)[^\n\r]{0,30}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i,
     ]));
     setField('decreePrincipal', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      /(?:on\s+(?:the\s+)?principal\s+(?:sum|amount)(?:\s+of)?|decree\s+principal|principal\s+sum\s+adjudged)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i,
+      /(?:on[ \t]+(?:the[ \t]+)?principal[ \t]+(?:sum|amount)(?:[ \t]+of)?|decree[ \t]+principal|principal[ \t]+sum[ \t]+adjudged)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i,
     ]));
     const orderRate = findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      new RegExp(String.raw`(?:future\s+interest|court\s+interest|interest\s+(?:@|at\s+the\s+rate\s+of))[^\n\r]{0,25}?${RATE_TOKEN_RE}`, 'i'),
+      new RegExp(String.raw`(?:future[ \t]+interest|court[ \t]+interest|interest[ \t]+(?:@|at[ \t]+the[ \t]+rate[ \t]+of))[^\n\r]{0,25}?${RATE_TOKEN_RE}`, 'i'),
     ]);
     if (orderRate) {
       setField('courtInterestRate', { ...orderRate, value: normalizeRateDisplay(`${orderRate.value}%`) });
     }
     setField('judgmentDate', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      new RegExp(String.raw`(?:Dated\s+this|Pronounced\s+(?:in\s+open\s+court\s+)?on|Date\s+of\s+pronouncement\s+of\s+Judgment|Date\s+of\s+Judgment|Judgment\s*Date|Date)[:\s-]+(${DATE_TOKEN_RE})`, 'i'),
+      new RegExp(String.raw`(?:Dated[ \t]+this|Pronounced[ \t]+(?:in[ \t]+open[ \t]+court[ \t]+)?on|Date[ \t]+of[ \t]+pronouncement[ \t]+of[ \t]+Judgment|Date[ \t]+of[ \t]+Judgment|Judgment[ \t]*Date|Dictated[ \t]+on|Signed[ \t]+on|Date)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'),
     ]));
     setField('paymentPeriod', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      /(?:within\s+(?:a\s+period\s+of\s+)?|payment\s+period[:\s-]+)(\d{1,3}\s*(?:days?|months?|weeks?)|(?:one|two|three|six|eight)\s+(?:days?|weeks?|months?))/i,
+      /(?:within[ \t]+(?:a[ \t]+period[ \t]+of[ \t]+)?|payment[ \t]+period[ \t]*[:\-][ \t]*)(\d{1,3}[ \t]*(?:days?|months?|weeks?)|(?:one|two|three|six|eight)[ \t]+(?:days?|weeks?|months?))/i,
     ], 'check'));
     setField('courtCosts', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      /(?:costs?\s+(?:of\s+the\s+suit|awarded|quantified\s+at)?|pay\s+costs?\s+of)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i,
+      /(?:costs?[ \t]+(?:of[ \t]+the[ \t]+suit|awarded|quantified[ \t]+at)?|pay[ \t]+costs?[ \t]+of)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i,
     ]));
   }
 
-  // Fallback Judgment/Decree search (includes CORAM header "DATE : 14th February, 2020" & "PRONOUNCED ON :")
+  // Fallback Judgment/Decree search
   setField('judgmentDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:PRONOUNCED\s+ON|Date\s+of\s+pronouncement\s+of\s+Judgment|Judgment\s*Date|Date\s+of\s+Judgment|Date\s+of\s+Decision|Decided\s+on|Delivered\s+on|Dated\s+this)[:\s-]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
-    { re: new RegExp(String.raw`(?:CORAM[\s\S]{0,160}?DATE)\s*[:.-]\s*(${DATE_TOKEN_RE})`, 'i'), weight: 90 },
+    { re: new RegExp(String.raw`(?:PRONOUNCED[ \t]+ON|Date[ \t]+of[ \t]+pronouncement[ \t]+of[ \t]+Judgment|Judgment[ \t]*Date|Date[ \t]+of[ \t]+Judgment|Date[ \t]+of[ \t]+Decision|Decided[ \t]+on|Delivered[ \t]+on|Dated[ \t]+this)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:CORAM[\s\S]{0,160}?DATE)[ \t]*[:.-][ \t]*(${DATE_TOKEN_RE})`, 'i'), weight: 90 },
   ]));
   setField('judgmentResult', pickBest(pages, [
-    { re: /(?:Result|Order|Suit\s+is(?:\s+hereby)?)[:\s-]+((?:Ex-?parte\s+)?(?:Partly\s+)?Decreed(?:\s+with\s+costs)?|Dismissed)/i, weight: 90 },
+    { re: /(?:Result|Order|Suit[ \t]+is(?:[ \t]+hereby)?)[ \t]*[:\-]?[ \t]+((?:Ex-?parte[ \t]+)?(?:Partly[ \t]+)?Decreed(?:[ \t]+with[ \t]+costs)?|Dismissed)/i, weight: 90 },
   ]));
   setField('awardedAmount', pickBest(pages, [
-    { re: /(?:Awarded\s+Amount|Decreetal\s+Amount|Directed\s+to\s+pay)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 88 },
+    { re: /(?:Awarded[ \t]+Amount|Decreetal[ \t]+Amount|Directed[ \t]+to[ \t]+pay)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 88 },
   ]));
   setField('decreeDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Decree\s*Date|Date\s+of\s+Decree)[:\s-]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:Decree[ \t]*Date|Date[ \t]+of[ \t]+Decree)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
   ]));
   setField('decreePrincipal', pickBest(pages, [
-    { re: /(?:Decree\s+Principal|Principal\s+Sum\s+Adjudged)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 92 },
+    { re: /(?:Decree[ \t]+Principal|Principal[ \t]+Sum[ \t]+Adjudged)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 92 },
   ]));
   const rawCourtRate = pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Court\s+Interest|Future\s+Interest|Awarded\s+Interest)[^\n\r]{0,25}?${RATE_TOKEN_RE}`, 'i'), weight: 92 },
+    { re: new RegExp(String.raw`(?:Court[ \t]+Interest|Future[ \t]+Interest|Awarded[ \t]+Interest)[^\n\r]{0,25}?${RATE_TOKEN_RE}`, 'i'), weight: 92 },
   ]);
   if (rawCourtRate) {
     setField('courtInterestRate', { ...rawCourtRate, value: normalizeRateDisplay(`${rawCourtRate.value}%`) });
@@ -800,12 +822,12 @@ export async function buildPdfImportDraft(params: {
 
   // 10. Deadlines
   setField('paymentPeriod', pickBest(pages, [
-    { re: /(?:within\s+(?:a\s+period\s+of\s+)?|payment\s+period[:\s-]+)(\d{1,3}\s*(?:days?|months?|weeks?)|(?:one|two|three|six|eight)\s+(?:days?|weeks?|months?))/i, weight: 85, confidence: 'check' },
+    { re: /(?:within[ \t]+(?:a[ \t]+period[ \t]+of[ \t]+)?|payment[ \t]+period[ \t]*[:\-][ \t]*)(\d{1,3}[ \t]*(?:days?|months?|weeks?)|(?:one|two|three|six|eight)[ \t]+(?:days?|weeks?|months?))/i, weight: 85, confidence: 'check' },
   ]));
 
-  // 11. Evidence & Exhibits (including Maharashtra Money-Lending Form No. 10 & Promissory Note markers)
+  // 11. Evidence & Exhibits
   const exhibitMatches = Array.from(
-    fullText.matchAll(/\b(?:Exh(?:ibit)?\.?\s*-?\s*(?:No\.?\s*)?[A-Za-z0-9/-]+|Ex\.\s*\d+|Form\s+No\.?\s*10)\b/gi),
+    fullText.matchAll(/\b(?:Exh(?:ibit)?\.?[ \t]*-?[ \t]*(?:No\.?[ \t]*)?[A-Za-z0-9/-]+|Ex\.[ \t]*\d+|Form[ \t]+No\.?[ \t]*10)\b/gi),
   ).map((x) => x[0].replace(/\s+/g, ' ').trim());
   if (exhibitMatches.length > 0) {
     setField('exhibitNumbers', {
@@ -818,28 +840,25 @@ export async function buildPdfImportDraft(params: {
 
   // 12. Legal Notice
   setField('noticeDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Legal\s+Notice\s+dated|Demand\s+Notice\s+dated|Advocate'?s?\s+Notice\s+dated|Notice\s+Date)[:\s-]+(${DATE_TOKEN_RE})`, 'i'), weight: 90, confidence: 'check' },
+    { re: new RegExp(String.raw`(?:Legal[ \t]+Notice[ \t]+dated|Demand[ \t]+Notice[ \t]+dated|Advocate'?s?[ \t]+Notice[ \t]+dated|Notice[ \t]+Date)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 90, confidence: 'check' },
   ]));
   setField('noticeServiceInfo', pickBest(pages, [
-    { re: /(?:Notice\s+Service|RPAD|Registered\s+Post|Affidavit\s+of\s+Service|Served\s+on)[:\s-]+([^\n\r]{4,90})/i, weight: 80, confidence: 'check' },
+    { re: /(?:Notice[ \t]+Service|RPAD|Registered[ \t]+Post|Affidavit[ \t]+of[ \t]+Service|Served[ \t]+on)[ \t]*[:\-]?[ \t]+([^\n\r]{4,90})/i, weight: 80, confidence: 'check' },
   ]));
 
   // 13. Court Costs
   setField('courtCosts', pickBest(pages, [
-    { re: /(?:Court\s+Costs?|Costs?\s+of\s+the\s+Suit|Awarded\s+Costs?)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)/i, weight: 90 },
+    { re: /(?:Court[ \t]+Costs?|Costs?[ \t]+of[ \t]+the[ \t]+Suit|Awarded[ \t]+Costs?)[^\n\r]{0,20}?(?:Rs\.?|₹|INR)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 90 },
   ]));
 
-  // Amount-vs-Words OCR Cross-Verification: checks "Rs. 2,80,000/- (Rupees Two Lakhs Eighty Thousand Only)"
-  const amtWordsRe = /(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/-)?\s*\(\s*Rupees\s+([A-Za-z\s-]{4,120})\)/gi;
+  // Amount-vs-Words OCR Cross-Verification
+  const amtWordsRe = /(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)[ \t]*(?:\/-)?[ \t]*\([ \t]*Rupees[ \t]+([A-Za-z \t-]{4,120})\)/gi;
   let awm: RegExpExecArray | null;
   while ((awm = amtWordsRe.exec(fullText)) !== null) {
     const numPaise = parseIndianAmountToPaise(awm[1] ?? '');
     const wordsRupees = parseIndianWordsToRupees(awm[2] ?? '');
-    if (numPaise !== null && wordsRupees !== null) {
-      const numRupees = Math.round(numPaise / 100);
-      if (numRupees !== wordsRupees) {
-        warnings.push(`OCR number vs words mismatch: Rs. ${awm[1]} vs Rupees ${awm[2]?.trim()} (verify carefully)`);
-      }
+    if (numPaise !== null && wordsRupees !== null && Math.round(numPaise / 100) !== wordsRupees) {
+      warnings.push(`OCR number vs words mismatch: Rs. ${awm[1]} vs Rupees ${awm[2]?.trim()} (verify carefully)`);
     }
   }
 
@@ -884,7 +903,7 @@ export async function buildPdfImportDraft(params: {
   }
 
   const recoveryRows =
-    documentType === 'Recovery' || /\brecovery\s+statement\b|\bchallan\b|\bcourt\s+deposit\b/i.test(fullText)
+    documentType === 'Recovery' || /\brecovery[ \t]+statement\b|\bchallan\b|\bcourt[ \t]+deposit\b/i.test(fullText)
       ? extractRecoveryRowsFromPages(pages, existingPaymentKeys)
       : undefined;
 

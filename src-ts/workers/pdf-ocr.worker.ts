@@ -27,6 +27,7 @@ export interface PdfWorkerResponse {
 interface PdfTextItem {
   str?: string;
   hasEOL?: boolean;
+  width?: number;
   transform?: number[];
 }
 
@@ -54,22 +55,35 @@ function reconstructLines(items: PdfTextItem[]): string {
   const lines: string[] = [];
   let current = '';
   let lastY: number | null = null;
+  let lastEndX: number | null = null;
+
   for (const it of items) {
     const s = typeof it.str === 'string' ? it.str : '';
+    const x = Array.isArray(it.transform) && typeof it.transform[4] === 'number' ? it.transform[4] : null;
     const y = Array.isArray(it.transform) && typeof it.transform[5] === 'number' ? it.transform[5] : null;
-    if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
+    const w = typeof it.width === 'number' ? it.width : s.length * 4;
+
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 2.5) {
       if (current.trim()) lines.push(current.trim());
       current = s;
     } else {
-      const sep = current && s && !current.endsWith(' ') && !s.startsWith(' ') ? ' ' : '';
+      const xGap = lastEndX !== null && x !== null ? x - lastEndX : 0;
+      const sep = !current || !s
+        ? ''
+        : xGap > 30
+          ? '   '
+          : (!current.endsWith(' ') && !s.startsWith(' ') ? ' ' : '');
       current += sep + s;
     }
+
     if (it.hasEOL) {
       if (current.trim()) lines.push(current.trim());
       current = '';
       lastY = null;
-    } else if (y !== null) {
-      lastY = y;
+      lastEndX = null;
+    } else {
+      if (y !== null) lastY = y;
+      if (x !== null) lastEndX = x + w;
     }
   }
   if (current.trim()) lines.push(current.trim());
