@@ -273,3 +273,46 @@ test('Real Bombay City Civil Court multi-line Judgment extracts full Suit No, Ve
   assert.ok(draft.fields.exhibitNumbers?.value.includes('Exh. 12'));
   assert.equal(draft.warnings.length, 0);
 });
+
+test('eCourts v3.0 quirks: hyphenated CNR, no-space Suit No, CORAM HIS HONOUR JUDGE, C.R. NO., superscript date, percent words & Form No. 10', async () => {
+  await initLegalWasm(wasmBytes);
+  const text = [
+    'IN THE BOMBAY CITY CIVIL COURT AT GREATER BOMBAY',
+    'SUMMARY SUIT NO.797 OF 2019',
+    '(CNR NO.MHCC01-006936-2018)',
+    'CORAM : HIS HONOUR JUDGE SHRI. U. C. DESHMUKH (C.R. NO. 59)',
+    'DATE : 14 th February, 2020',
+    ': J U D G M E N T :',
+    '1. The plaintiff advanced a loan of Rs. 2,80,000/- (Rupees Two Lakhs Eighty Thousand Only) under Form No. 10 and Exhibit-18 carrying agreed interest at the rate of 18 percent per annum.',
+    ': O R D E R :',
+    '1. Summary Suit No.797 of 2019 is hereby decreed with costs.',
+    '2. Defendant directed to pay Rs. 2,80,000/- with future interest at the rate of 9 percent per annum on the principal sum of Rs. 2,80,000/- within 2 months.',
+  ].join('\n');
+
+  const draft = await buildPdfImportDraft({
+    pages: [{ pageNumber: 1, text, usedOcr: false }],
+    rawPdfBytes: new TextEncoder().encode(text),
+  });
+
+  assert.equal(draft.documentType, 'Judgment');
+  assert.equal(draft.fields.cnr?.value, 'MHCC010069362018');
+  assert.equal(draft.fields.caseNumber?.value, 'SUMMARY SUIT NO.797 OF 2019');
+  assert.equal(draft.fields.caseType?.value, 'Summary Suit');
+  assert.equal(draft.fields.courtName?.value, 'BOMBAY CITY CIVIL COURT AT GREATER BOMBAY');
+  assert.equal(draft.fields.judgeName?.value, 'U. C. DESHMUKH');
+  assert.equal(draft.fields.courtroom?.value, '59');
+  assert.equal(draft.fields.judgmentDate?.value, '2020-02-14');
+  assert.equal(draft.fields.agreementInterestRate?.value, '18%');
+  assert.equal(draft.fields.courtInterestRate?.value, '9%');
+  assert.equal(draft.fields.paymentPeriod?.value, '2 months');
+  assert.ok(draft.fields.exhibitNumbers?.value.includes('Form No. 10'));
+  assert.equal(draft.warnings.length, 0);
+
+  // Verify OCR digit-vs-words mismatch alert works
+  const badOcr = 'Principal Amount: Rs. 2,80,000/- (Rupees Three Lakhs Only)';
+  const badDraft = await buildPdfImportDraft({
+    pages: [{ pageNumber: 1, text: badOcr, usedOcr: true }],
+    rawPdfBytes: new TextEncoder().encode(badOcr),
+  });
+  assert.ok(badDraft.warnings.some((w) => w.includes('OCR number vs words mismatch')));
+});
