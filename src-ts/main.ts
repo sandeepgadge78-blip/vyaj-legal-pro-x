@@ -4,10 +4,17 @@ import { isIdleLockDue, loadPinRecord } from './core/pin-security.js';
 import { LegalCaseRepository, type LegalWorkspaceSnapshot } from './data/legal-case-repo.js';
 import { requestPersistentStorage } from './data/legal-document-vault.js';
 import { isBackupDue } from './data/gdrive-smart-backup.js';
-import { clearNode, el } from './ui/dom-utils.js';
+import { clearNode, el, showToast } from './ui/dom-utils.js';
 import { handleTopModalPop, RouteStack } from './ui/nav-history.js';
 import { mountPinLockScreen } from './ui/pin-lock-screen.js';
 import { renderCasesDashboard } from './features/legal-cases.js';
+import {
+  decodeWorkspaceData,
+  encodeWorkspaceData,
+  ENCRYPTED_WORKSPACE_PREFIX,
+  isVaultUnlocked,
+  lockMasterVault,
+} from './data/vault-service.js';
 
 const STORAGE_KEY = 'vyaj_legal_pro_x_workspace_v1';
 const BACKUP_STATE_KEY = 'vyaj_legal_gdrive_backup_state_v1';
@@ -16,6 +23,7 @@ type Route =
   | { kind: 'dashboard' }
   | { kind: 'case'; caseId: string }
   | { kind: 'calendar' }
+  | { kind: 'tasks' }
   | { kind: 'reports'; caseId?: string }
   | { kind: 'settings' };
 
@@ -30,23 +38,53 @@ async function boot(): Promise<void> {
     void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   }
 
-  const repo = new LegalCaseRepository();
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) repo.importSnapshot(JSON.parse(raw) as LegalWorkspaceSnapshot);
-  } catch {
-    // Corrupted local cache ignored safely
+  let repo = new LegalCaseRepository();
+  let canPersistWorkspace = true;
+  let persistenceError: string | null = null;
+  let workspaceLoaded = false;
+  let persistenceQueue = Promise.resolve();
+
+  async function saveWorkspaceSnapshot(): Promise<void> {
+    if (!canPersistWorkspace) return;
+    persistenceQueue = persistenceQueue.then(async () => {
+      if (!canPersistWorkspace) return;
+      try {
+        const plain = JSON.stringify(repo.exportSnapshot());
+        localStorage.setItem(STORAGE_KEY, await encodeWorkspaceData(plain));
+        persistenceError = null;
+      } catch (error) {
+        canPersistWorkspace = false;
+        persistenceError = `Local workspace could not be saved. Export a backup and free browser storage before continuing. ${error instanceof Error ? error.message : String(error)}`;
+        showToast(persistenceError);
+      }
+    });
+    await persistenceQueue;
   }
 
-  repo.subscribe('all', () => {
+  async function loadWorkspace(): Promise<void> {
+    if (workspaceLoaded) return;
+    let stored: string | null = null;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(repo.exportSnapshot()));
-    } catch {
-      // Storage quota handled gracefully
+      stored = localStorage.getItem(STORAGE_KEY);
+      if (stored) {
+        const plain = await decodeWorkspaceData(stored);
+        repo.importSnapshot(JSON.parse(plain) as LegalWorkspaceSnapshot);
+      }
+      workspaceLoaded = true;
+    } catch (error) {
+      canPersistWorkspace = false;
+      persistenceError = `Local workspace could not be read; current data will not overwrite it. ${error instanceof Error ? error.message : String(error)}`;
+      workspaceLoaded = true;
     }
-  });
+    repo.subscribe('all', () => { void saveWorkspaceSnapshot(); });
+    if (stored && isVaultUnlocked() && !stored.startsWith(ENCRYPTED_WORKSPACE_PREFIX)) {
+      await saveWorkspaceSnapshot();
+    }
+  }
 
   let isLocked = Boolean(loadPinRecord()?.enabled);
+  let lockInProgress = false;
+  let lockScreenMounted = false;
   let lastActivityMs = Date.now();
   let cleanupView: (() => void) | null = null;
   let idleTimerId: number | null = null;
@@ -55,17 +93,37 @@ async function boot(): Promise<void> {
   window.addEventListener('pointerdown', markActivity, { passive: true });
   window.addEventListener('keydown', markActivity, { passive: true });
 
-  function lockApp(): void {
+  async function lockApp(): Promise<void> {
     const rec = loadPinRecord();
-    if (!rec?.enabled) return;
+    if (!rec?.enabled || lockInProgress || lockScreenMounted) return;
+    if (!isLocked && persistenceError) {
+      showToast(`Cannot safely lock yet: ${persistenceError}`);
+      return;
+    }
+    lockInProgress = true;
+    isLocked = true;
+    await persistenceQueue;
+    if (persistenceError) {
+      isLocked = false;
+      lockInProgress = false;
+      showToast(`Cannot safely lock yet: ${persistenceError}`);
+      return;
+    }
+    lockMasterVault();
     if (cleanupView) { cleanupView(); cleanupView = null; }
     if (idleTimerId !== null) { window.clearInterval(idleTimerId); idleTimerId = null; }
-    isLocked = true;
+    repo = new LegalCaseRepository();
+    workspaceLoaded = false;
+    canPersistWorkspace = true;
+    lockScreenMounted = true;
+    lockInProgress = false;
     mountPinLockScreen({
       root: root!,
       record: rec,
-      onUnlocked: () => {
+      onUnlocked: async () => {
+        await loadWorkspace();
         isLocked = false;
+        lockScreenMounted = false;
         lastActivityMs = Date.now();
         mountMainApp();
       },
@@ -110,6 +168,9 @@ async function boot(): Promise<void> {
       ),
     );
     const bannerSlot = el('div', { className: 'container', style: 'padding-bottom:0;' });
+    if (persistenceError) {
+      bannerSlot.appendChild(el('div', { className: 'alert alert-danger' }, persistenceError));
+    }
     const mainEl = el('main', { className: 'container' });
     clearNode(root!);
     root!.appendChild(topbar);
@@ -122,7 +183,7 @@ async function boot(): Promise<void> {
       if (repo.listCases().length > 0 && isBackupDue(st)) {
         bannerSlot.appendChild(
           el('div', { className: 'alert alert-warn', style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;' },
-            el('span', {}, '7-Day Google Drive Smart Backup is due (skips automatically if unchanged).'),
+            el('span', {}, 'Your 7-day Google Drive backup is due. Run the encrypted backup from Settings.'),
             el('button', { className: 'btn btn-primary btn-sm', onClick: () => navigate({ kind: 'settings' }) }, 'Sync Now'),
           ),
         );
@@ -200,6 +261,7 @@ async function boot(): Promise<void> {
             repo,
             onOpenCase: (caseId) => navigate({ kind: 'case', caseId }),
             onOpenCalendar: () => navigate({ kind: 'calendar' }),
+            onOpenTasks: () => navigate({ kind: 'tasks' }),
             onOpenReports: (caseId) => navigate({ kind: 'reports', caseId }),
             onOpenSettings: () => navigate({ kind: 'settings' }),
           });
@@ -230,6 +292,17 @@ async function boot(): Promise<void> {
         return;
       }
 
+      if (currentView.kind === 'tasks') {
+        const { renderTaskCenter } = await import('./features/legal-tasks.js');
+        cleanupView = renderTaskCenter({
+          container: mainEl,
+          repo,
+          onOpenCase: (caseId) => navigate({ kind: 'case', caseId }),
+          onBack: () => goBack(),
+        });
+        return;
+      }
+
       if (currentView.kind === 'reports') {
         const { renderLegalReports } = await import('./features/legal-reports.js');
         cleanupView = renderLegalReports({
@@ -249,6 +322,7 @@ async function boot(): Promise<void> {
           onBack: () => goBack(),
           onPinStateChanged: syncLockBtnVisibility,
           onLockNow: lockApp,
+          onVaultProtectionChanged: saveWorkspaceSnapshot,
         });
       }
     }
@@ -259,6 +333,7 @@ async function boot(): Promise<void> {
   if (isLocked) {
     lockApp();
   } else {
+    await loadWorkspace();
     mountMainApp();
   }
 }

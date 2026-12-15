@@ -82,8 +82,31 @@ export function calculateCourtInterestSchedule(params: {
   remainingPrincipalPaise: number;
   warnings: string[];
 } {
-  const { legalCase, asOfDate, rateChanges = [], recoveries, dayBasis = 365 } = params;
+  const { legalCase, asOfDate, recoveries, dayBasis = 365 } = params;
+  const rateChanges = params.rateChanges ?? legalCase.courtRateSegments ?? [];
   const warnings: string[] = [];
+  const invalidSegment = rateChanges.some((segment) => {
+    const start = parseIsoDate(segment.startDate);
+    const end = parseIsoDate(segment.endDate);
+    return !start || !end ||
+      segment.startDate >= segment.endDate ||
+      !Number.isInteger(segment.rateBps) || segment.rateBps < 0 || segment.rateBps > 10_000 ||
+      !['pre_suit', 'pendente_lite', 'post_decree', 'order_modified'].includes(segment.stage);
+  });
+  const orderedSegments = [...rateChanges].sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const overlappingSegments = orderedSegments.some((segment, index) =>
+    index > 0 && segment.startDate < orderedSegments[index - 1]!.endDate,
+  );
+  if (invalidSegment || overlappingSegments) {
+    return {
+      lines: [],
+      totalCourtInterestPaise: 0,
+      remainingPrincipalPaise: legalCase.interestBasis === 'decreetal_amount'
+        ? legalCase.claimAmountPaise
+        : (legalCase.decreePrincipalPaise ?? legalCase.originalPrincipalPaise),
+      warnings: [invalidSegment ? 'One or more court rate segments are invalid.' : 'Court rate segments overlap; interest was not estimated.'],
+    };
+  }
 
   const principalBase =
     legalCase.interestBasis === 'decreetal_amount'
@@ -278,6 +301,7 @@ export function buildCaseFinancialSummary(params: {
     feePayments,
     rateChanges = [],
   } = params;
+  const effectiveRateChanges = rateChanges.length > 0 ? rateChanges : legalCase.courtRateSegments ?? [];
 
   const hasVerifiedPaymentRecords = recoveries.length > 0 || deposits.length > 0;
 
@@ -307,7 +331,7 @@ export function buildCaseFinancialSummary(params: {
   const interestResult = calculateCourtInterestSchedule({
     legalCase,
     asOfDate,
-    rateChanges,
+    rateChanges: effectiveRateChanges,
     recoveries,
   });
 

@@ -1,4 +1,5 @@
 import type {
+  CaseTaskRecord,
   CourtDepositRecord,
   ExpenseRecord,
   FeePaymentRecord,
@@ -9,7 +10,7 @@ import type {
   VaultDocumentMeta,
   WithdrawalRecord,
 } from '../types/legal.js';
-import { checkCourtWithdrawalGuard } from '../core/legal-case-engine.js';
+import { checkCourtWithdrawalGuard, parseIsoDate } from '../core/legal-case-engine.js';
 
 export interface AdvocateRecord {
   id: string;
@@ -165,6 +166,7 @@ export interface LegalCaseBundle {
   courtDeposits: CourtDepositRecord[];
   withdrawals: WithdrawalRecord[];
   expenses: ExpenseRecord[];
+  tasks: CaseTaskRecord[];
   auditLogs: AuditLogEntry[];
 }
 
@@ -272,6 +274,7 @@ export class LegalCaseRepository {
       courtDeposits: [],
       withdrawals: [],
       expenses: [],
+      tasks: [],
       auditLogs: [],
     };
     this.appendAudit(bundle, 'CREATE_CASE', 'legalCase', legalCase.id, `Created case ${legalCase.caseNumber}`);
@@ -483,6 +486,32 @@ export class LegalCaseRepository {
     this.notify(caseId);
   }
 
+  addTask(caseId: string, task: CaseTaskRecord): void {
+    const bundle = this.cases.get(caseId);
+    if (!bundle) throw new Error(`Case ${caseId} not found.`);
+    if (!task.title.trim()) throw new Error('Task title is required.');
+    if (!parseIsoDate(task.dueDate)) throw new Error('Task due date must be a valid YYYY-MM-DD date.');
+    if (bundle.tasks.some((existing) => existing.id === task.id)) throw new Error(`Task ${task.id} already exists.`);
+    bundle.tasks.push(task);
+    this.appendAudit(bundle, 'ADD_TASK', 'task', task.id, `${task.title} due ${task.dueDate}`);
+    this.notify(caseId);
+  }
+
+  updateTask(caseId: string, taskId: string, patch: Partial<CaseTaskRecord>): CaseTaskRecord {
+    const bundle = this.cases.get(caseId);
+    if (!bundle) throw new Error(`Case ${caseId} not found.`);
+    const task = bundle.tasks.find((candidate) => candidate.id === taskId);
+    if (!task) throw new Error(`Task ${taskId} not found.`);
+    if (patch.title !== undefined && !patch.title.trim()) throw new Error('Task title is required.');
+    if (patch.dueDate !== undefined && !parseIsoDate(patch.dueDate)) {
+      throw new Error('Task due date must be a valid YYYY-MM-DD date.');
+    }
+    Object.assign(task, patch, { id: task.id, caseId, updatedAt: Date.now() });
+    this.appendAudit(bundle, 'UPDATE_TASK', 'task', task.id, `${task.status}: ${task.title}`);
+    this.notify(caseId);
+    return task;
+  }
+
   upsertHearing(caseId: string, hearing: HearingRecord): void {
     const bundle = this.cases.get(caseId);
     if (!bundle) throw new Error(`Case ${caseId} not found.`);
@@ -599,7 +628,11 @@ export class LegalCaseRepository {
     this.cases.clear();
     this.drafts.clear();
     this.seenTxIds.clear();
-    for (const [id, bundle] of Object.entries(snapshot.cases)) {
+    for (const [id, incoming] of Object.entries(snapshot.cases)) {
+      const bundle: LegalCaseBundle = {
+        ...incoming,
+        tasks: incoming.tasks ?? [],
+      };
       this.cases.set(id, bundle);
       for (const f of bundle.feePayments) this.seenTxIds.add(f.clientTxId);
       for (const r of bundle.recoveries) this.seenTxIds.add(r.clientTxId);

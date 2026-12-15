@@ -42,8 +42,8 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 export function validatePinFormat(pin: string): string | null {
-  if (!/^\d{4,8}$/.test(pin.trim())) {
-    return 'PIN must be 4 to 8 numeric digits (0-9).';
+  if (!/^\d{8,12}$/.test(pin.trim())) {
+    return 'New PIN must be 8 to 12 numeric digits (0-9).';
   }
   return null;
 }

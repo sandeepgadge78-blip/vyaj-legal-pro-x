@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:wasm": "cargo build --manifest-path crates/legal-engine/Cargo.toml --target wasm32-unknown-unknown --release && cp ${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/legal_engine.wasm public/wasm/legal_engine.wasm",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "test:rust": "cargo test --manifest-path crates/legal-engine/Cargo.toml",
     "typecheck": "tsc --noEmit",
     "check:arch": "node scripts/check-architecture.mjs",

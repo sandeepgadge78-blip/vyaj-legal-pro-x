@@ -1,7 +1,7 @@
-import { buildCaseFinancialSummary, formatRupeesFromPaise } from '../core/legal-case-engine.js';
+import { buildCaseFinancialSummary, formatRupeesFromPaise, validateCaseFinancialInput } from '../core/legal-case-engine.js';
 import type { LegalCaseRepository } from '../data/legal-case-repo.js';
 import type { CaseCategory, LegalCase } from '../types/legal.js';
-import { clearNode, el, makeId, rupeesInputToPaise, showToast, todayIso } from '../ui/dom-utils.js';
+import { clearNode, el, makeId, showToast, todayIso } from '../ui/dom-utils.js';
 import { mountVirtualList } from '../ui/virtual-list.js';
 import { openSmartPdfImportModal } from './legal-pdf-import.js';
 
@@ -10,10 +10,11 @@ export function renderCasesDashboard(params: {
   repo: LegalCaseRepository;
   onOpenCase: (caseId: string) => void;
   onOpenCalendar: () => void;
+  onOpenTasks: () => void;
   onOpenReports: (caseId?: string) => void;
   onOpenSettings: () => void;
 }): () => void {
-  const { container, repo, onOpenCase, onOpenCalendar, onOpenReports, onOpenSettings } = params;
+  const { container, repo, onOpenCase, onOpenCalendar, onOpenTasks, onOpenReports, onOpenSettings } = params;
   let activeCategory: 'All Cases' | CaseCategory = 'All Cases';
   let searchQuery = '';
   let showSearch = false;
@@ -66,7 +67,7 @@ export function renderCasesDashboard(params: {
       ),
     );
 
-    // All 8 Main Screen Buttons (Section 3)
+    // Main workspace actions
     container.appendChild(
       el('div', { className: 'action-grid' },
         el('button', { className: 'btn btn-primary', onClick: () => { showNewForm = !showNewForm; render(); } }, '+ New Case'),
@@ -77,6 +78,7 @@ export function renderCasesDashboard(params: {
         el('button', { className: 'btn', onClick: () => { showSearch = !showSearch; render(); } }, 'Search Cases'),
         el('button', { className: 'btn', onClick: () => { showFilters = !showFilters; render(); } }, 'Filters'),
         el('button', { className: 'btn', onClick: onOpenCalendar }, 'Hearing Calendar'),
+        el('button', { className: 'btn', onClick: onOpenTasks }, 'Tasks & Deadlines'),
         el('button', { className: 'btn', onClick: () => onOpenReports() }, 'Legal Reports'),
         el('button', { className: 'btn', onClick: () => { activeCategory = 'Closed'; render(); } }, 'Closed Cases'),
         el('button', { className: 'btn', onClick: onOpenSettings }, 'Settings & Backup'),
@@ -232,18 +234,37 @@ function renderManualNewCaseForm(
           className: 'btn btn-primary btn-sm',
           onClick: () => {
             if (!defIn.value.trim() || !caseNo.value.trim()) { showToast('Enter Defendant Name & Case No'); return; }
+            const parsePositiveAmount = (raw: string): number | null => {
+              if (!raw.trim()) return null;
+              const rupees = Number(raw);
+              if (!Number.isFinite(rupees) || rupees <= 0) return null;
+              const paise = Math.round(rupees * 100);
+              return Number.isSafeInteger(paise) ? paise : null;
+            };
+            const pPaise = parsePositiveAmount(prin.value);
+            if (pPaise === null) { showToast('Enter a valid principal amount greater than zero.'); return; }
+            const cPaise = claim.value.trim() ? parsePositiveAmount(claim.value) : pPaise;
+            if (cPaise === null) { showToast('Enter a valid claim amount greater than zero.'); return; }
+            const originalRate = Number(origRate.value);
+            if (!Number.isFinite(originalRate) || originalRate <= 0 || originalRate > 100) {
+              showToast('Original interest rate must be greater than 0% and no more than 100%.');
+              return;
+            }
+            const originalInterestBps = Math.round(originalRate * 100);
+            const amountError = validateCaseFinancialInput(pPaise, originalInterestBps)
+              ?? validateCaseFinancialInput(cPaise, originalInterestBps);
+            if (amountError) { showToast(amountError); return; }
+            const courtRateBps = courtRateInputToBps(courtRate.value);
+            if (courtRateBps === 'invalid') { showToast('Court interest rate must be between 0% and 100%.'); return; }
             const id = makeId('case');
-            const pPaise = rupeesInputToPaise(prin.value);
-            const cPaise = rupeesInputToPaise(claim.value) || pPaise;
-            const cRate = courtRate.value.trim() ? Math.round(Number(courtRate.value) * 100) : undefined;
             const lc: LegalCase = {
               id, uid: 'local-owner', caseNumber: caseNo.value.trim(), cnr: cnr.value.trim() || 'Not verified',
               caseType: 'Civil Suit', category: 'Pending', courtName: court.value.trim(),
               filingDate: todayIso(), plaintiffs: [{ id: makeId('pl'), role: 'plaintiff', name: 'Plaintiff' }],
               defendants: [{ id: makeId('df'), role: 'defendant', name: defIn.value.trim() }],
               primaryDefendantName: defIn.value.trim(), originalPrincipalPaise: pPaise,
-              originalInterestBps: Math.round(Number(origRate.value || '18') * 100),
-              claimAmountPaise: cPaise, courtInterestBps: cRate, interestBasis: 'principal_adjudged',
+              originalInterestBps,
+              claimAmountPaise: cPaise, courtInterestBps: courtRateBps, interestBasis: 'principal_adjudged',
               hasAppeal: false, stayActive: false, createdAt: Date.now(), updatedAt: Date.now(),
             };
             repo.createCase(lc);
@@ -256,6 +277,13 @@ function renderManualNewCaseForm(
       ),
     ),
   );
+}
+
+function courtRateInputToBps(raw: string): number | undefined | 'invalid' {
+  if (!raw.trim()) return undefined;
+  const rate = Number(raw);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100) return 'invalid';
+  return Math.round(rate * 100);
 }
 
 function seedSampleJudgmentCase(repo: LegalCaseRepository): void {

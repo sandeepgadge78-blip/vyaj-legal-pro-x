@@ -14,6 +14,7 @@ import {
 import {
   createInitialBackupState,
   executeSmartDriveBackup,
+  isBackupDue,
   SEVEN_DAYS_MS,
 } from '../.build-test/data/gdrive-smart-backup.js';
 
@@ -121,9 +122,10 @@ test('7-Day Smart Google Drive Backup: skips unchanged, uploads & deletes old on
 
   const day0 = 1_700_000_000_000;
   let state = createInitialBackupState();
+  const encodePayload = async (snapshot) => new TextEncoder().encode(JSON.stringify(snapshot));
 
   // 1. Initial backup -> uploads file-1
-  const r1 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, nowMs: day0 });
+  const r1 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, encodePayload, nowMs: day0 });
   assert.equal(r1.status, 'synced');
   assert.equal(r1.newFileId, 'drive-file-1');
   assert.equal(uploaded.length, 1);
@@ -131,12 +133,12 @@ test('7-Day Smart Google Drive Backup: skips unchanged, uploads & deletes old on
   state = r1.state;
 
   // 2. Day 3 -> not due yet
-  const r2 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, nowMs: day0 + 3 * 86400_000 });
+  const r2 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, encodePayload, nowMs: day0 + 3 * 86400_000 });
   assert.equal(r2.status, 'not_due');
   assert.equal(uploaded.length, 1);
 
   // 3. Day 7, NO data change -> MUST SKIP UPLOAD (zero duplicate!)
-  const r3 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, nowMs: day0 + SEVEN_DAYS_MS });
+  const r3 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, encodePayload, nowMs: day0 + SEVEN_DAYS_MS });
   assert.equal(r3.status, 'skipped_unchanged');
   assert.equal(uploaded.length, 1);
   assert.equal(deleted.length, 0);
@@ -145,14 +147,29 @@ test('7-Day Smart Google Drive Backup: skips unchanged, uploads & deletes old on
   // 4. Data changed, but Drive verification FAILS -> MUST NOT delete old backup!
   repo.updateCase('c1', { category: 'Execution' });
   shouldVerifyPass = false;
-  const r4 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, nowMs: day0 + 2 * SEVEN_DAYS_MS });
+  const r4 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, encodePayload, nowMs: day0 + 2 * SEVEN_DAYS_MS });
   assert.equal(r4.status, 'verify_failed');
   assert.equal(deleted.length, 0); // Old drive-file-1 stays 100% safe!
 
   // 5. Verification PASSES -> uploads new file-3, verifies, and deletes old drive-file-1
   shouldVerifyPass = true;
-  const r5 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, nowMs: day0 + 2 * SEVEN_DAYS_MS });
+  const r5 = await executeSmartDriveBackup({ snapshot: repo.exportSnapshot(), state, transport: mockTransport, encodePayload, nowMs: day0 + 2 * SEVEN_DAYS_MS });
   assert.equal(r5.status, 'synced');
   assert.equal(r5.deletedOldFileId, 'drive-file-1');
   assert.deepEqual(deleted, ['drive-file-1']);
+
+  // An older plaintext backup must be replaced even when its workspace hash is unchanged.
+  const legacyState = { ...r5.state, backupFormatVersion: 1 };
+  assert.equal(isBackupDue(legacyState, day0 + 2 * SEVEN_DAYS_MS), true);
+  const migration = await executeSmartDriveBackup({
+    snapshot: repo.exportSnapshot(),
+    state: legacyState,
+    transport: mockTransport,
+    encodePayload,
+    nowMs: day0 + 2 * SEVEN_DAYS_MS,
+  });
+  assert.equal(migration.status, 'synced');
+  assert.match(uploaded.at(-1).fileName, /\.json\.enc$/);
+  assert.equal(migration.deletedOldFileId, r5.state.lastDriveFileId);
+  assert.equal(migration.state.backupFormatVersion, 2);
 });

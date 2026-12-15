@@ -35,7 +35,7 @@ export interface FirestoreSyncAdapter {
 }
 
 const MUTABLE_SUBCOLLECTIONS = [
-  'documents', 'advocates', 'hearings', 'summons', 'bailiffVisits',
+  'documents', 'advocates', 'hearings', 'tasks', 'summons', 'bailiffVisits',
   'decreeServices', 'executionCases', 'showCauseNotices', 'garnisheeNotices', 'appeals',
 ] as const;
 
@@ -163,6 +163,7 @@ export function mergeCaseBundles(local: LegalCaseBundle, remote: LegalCaseBundle
     advocates: mergeById(local.advocates, remote.advocates),
     feePayments: mergeById(local.feePayments, remote.feePayments),
     hearings: mergeById(local.hearings, remote.hearings),
+    tasks: mergeById(local.tasks ?? [], remote.tasks ?? []),
     summons: mergeById(local.summons, remote.summons),
     bailiffVisits: mergeById(local.bailiffVisits, remote.bailiffVisits),
     decreeServices: mergeById(local.decreeServices, remote.decreeServices),
@@ -218,6 +219,7 @@ export async function syncWorkspaceWithAdapter(params: {
       advocates: (await adapter.getCollectionDocs([...base, 'advocates'])) as unknown as LegalCaseBundle['advocates'],
       feePayments: (await adapter.getCollectionDocs([...base, 'feePayments'])) as unknown as LegalCaseBundle['feePayments'],
       hearings: (await adapter.getCollectionDocs([...base, 'hearings'])) as unknown as LegalCaseBundle['hearings'],
+      tasks: (await adapter.getCollectionDocs([...base, 'tasks'])) as unknown as LegalCaseBundle['tasks'],
       summons: (await adapter.getCollectionDocs([...base, 'summons'])) as unknown as LegalCaseBundle['summons'],
       bailiffVisits: (await adapter.getCollectionDocs([...base, 'bailiffVisits'])) as unknown as LegalCaseBundle['bailiffVisits'],
       decreeServices: (await adapter.getCollectionDocs([...base, 'decreeServices'])) as unknown as LegalCaseBundle['decreeServices'],
@@ -305,7 +307,7 @@ async function getFirebaseRuntime(config: FirebaseWebConfig) {
   const [{ initializeApp, getApps, getApp }, authMod, fsMod] = await Promise.all([
     import('firebase/app'),
     import('firebase/auth'),
-    import('firebase/firestore'),
+    import('firebase/firestore/lite'),
   ]);
   const appName = `vyaj-legal-${config.projectId}`;
   const existing = getApps().find((a) => a.name === appName);

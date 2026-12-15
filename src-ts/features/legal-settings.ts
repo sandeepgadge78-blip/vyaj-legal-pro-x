@@ -1,4 +1,3 @@
-import { getFeatureFlags, setFeatureFlag } from '../core/feature-flags.js';
 import {
   createPinRecord,
   loadPinRecord,
@@ -26,6 +25,14 @@ import {
   isBackupDue,
   type DriveBackupState,
 } from '../data/gdrive-smart-backup.js';
+import {
+  clearVaultProtectionForEmptyVault,
+  decodePortableBackup,
+  encodePortableBackup,
+  isVaultProtectionConfigured,
+  rotateMasterVaultRecoveryCode,
+  setMasterVaultPin,
+} from '../data/vault-service.js';
 import type { LegalCaseRepository, LegalWorkspaceSnapshot } from '../data/legal-case-repo.js';
 import { clearNode, el, showToast } from '../ui/dom-utils.js';
 
@@ -34,7 +41,14 @@ const BACKUP_STATE_KEY = 'vyaj_legal_gdrive_backup_state_v1';
 export function loadDriveBackupState(): DriveBackupState {
   try {
     const raw = localStorage.getItem(BACKUP_STATE_KEY);
-    if (raw) return { ...createInitialBackupState(), ...(JSON.parse(raw) as Partial<DriveBackupState>) };
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<DriveBackupState>;
+      return {
+        ...createInitialBackupState(),
+        ...saved,
+        backupFormatVersion: saved.backupFormatVersion === 2 ? 2 : 1,
+      };
+    }
   } catch {
     // ignore corrupted state
   }
@@ -51,8 +65,9 @@ export function renderLegalSettings(params: {
   onBack: () => void;
   onPinStateChanged?: () => void;
   onLockNow?: () => void;
+  onVaultProtectionChanged?: () => Promise<void>;
 }): () => void {
-  const { container, repo, onBack, onPinStateChanged, onLockNow } = params;
+  const { container, repo, onBack, onPinStateChanged, onLockNow, onVaultProtectionChanged } = params;
   let backupState = loadDriveBackupState();
   let currentHash = 'Computing...';
   let accessToken = '';
@@ -60,6 +75,7 @@ export function renderLegalSettings(params: {
   let fbUser: FirebaseAuthUserInfo | null = null;
   let fbStatusText = fbConfig ? `Connected to project: ${fbConfig.projectId}` : 'Not configured (Local Offline Mode)';
   let syncBusy = false;
+  let recoveryCode: string | null = null;
 
   const refreshAsyncState = async (): Promise<void> => {
     const fp = await computeSnapshotFingerprint(repo.exportSnapshot());
@@ -76,22 +92,24 @@ export function renderLegalSettings(params: {
 
   const render = (): void => {
     clearNode(container);
-    const flags = getFeatureFlags();
     const due = isBackupDue(backupState);
     const pinRec = loadPinRecord();
+    const vaultProtected = isVaultProtectionConfigured();
+    const snapshot = repo.exportSnapshot();
+    const hasWorkspaceData = repo.listCases().length > 0 || Object.keys(snapshot.drafts).length > 0;
     const syncMeta = loadCloudSyncMeta();
 
-    const oldPinIn = el('input', { className: 'input', type: 'password', inputmode: 'numeric', placeholder: 'Current PIN' });
-    const newPinIn = el('input', { className: 'input', type: 'password', inputmode: 'numeric', placeholder: 'New 4–8 digit PIN' });
-    const confirmPinIn = el('input', { className: 'input', type: 'password', inputmode: 'numeric', placeholder: 'Confirm PIN' });
+    const oldPinIn = el('input', { className: 'input', type: 'password', inputmode: 'numeric', maxlength: '12', placeholder: 'Current PIN' });
+    const newPinIn = el('input', { className: 'input', type: 'password', inputmode: 'numeric', maxlength: '12', placeholder: 'New 8–12 digit PIN' });
+    const confirmPinIn = el('input', { className: 'input', type: 'password', inputmode: 'numeric', maxlength: '12', placeholder: 'Confirm PIN' });
     const autoLockIn = el('input', { className: 'input', type: 'number', value: String(pinRec?.autoLockMinutes ?? 5) });
 
     container.appendChild(
       el('div', { className: 'card' },
         el('div', { className: 'card-header' },
           el('div', {},
-            el('div', { className: 'card-title' }, 'Phase 6: App PIN Lock Security'),
-            el('div', { className: 'card-sub' }, 'PBKDF2-SHA256 (2,10,000 rounds) · 5-Attempt Lockout · Idle Auto-Lock'),
+            el('div', { className: 'card-title' }, 'App PIN & Encrypted Vault'),
+            el('div', { className: 'card-sub' }, 'Vault key: PBKDF2-SHA256 (600,000 rounds) + AES-GCM · 5-attempt lockout · idle auto-lock'),
           ),
           el('div', { style: 'display:flex;gap:6px;' },
             el('span', { className: pinRec?.enabled ? 'badge badge-success' : 'badge badge-warn' }, pinRec?.enabled ? 'PIN ACTIVE' : 'PIN OFF'),
@@ -100,7 +118,7 @@ export function renderLegalSettings(params: {
         ),
         el('div', { className: 'form-grid' },
           pinRec?.enabled ? el('div', { className: 'field' }, el('label', {}, 'Current PIN'), oldPinIn) : null,
-          el('div', { className: 'field' }, el('label', {}, pinRec?.enabled ? 'New PIN (4–8 digits)' : 'Set PIN (4–8 digits)'), newPinIn),
+          el('div', { className: 'field' }, el('label', {}, pinRec?.enabled ? 'New PIN (8–12 digits)' : 'Set PIN (8–12 digits)'), newPinIn),
           el('div', { className: 'field' }, el('label', {}, 'Confirm PIN'), confirmPinIn),
           el('div', { className: 'field' }, el('label', {}, 'Idle Auto-Lock (Minutes)'), autoLockIn),
         ),
@@ -115,11 +133,15 @@ export function renderLegalSettings(params: {
               const fmtErr = validatePinFormat(newPinIn.value);
               if (fmtErr) { showToast(fmtErr); return; }
               if (newPinIn.value !== confirmPinIn.value) { showToast('PIN and Confirm PIN do not match'); return; }
-              const nextRec = await createPinRecord(newPinIn.value, Number(autoLockIn.value || '5'));
-              savePinRecord(nextRec);
-              onPinStateChanged?.();
-              showToast('App PIN saved & activated');
-              render();
+              try {
+                const nextRec = await createPinRecord(newPinIn.value, Number(autoLockIn.value || '5'));
+                recoveryCode = await setMasterVaultPin(newPinIn.value.trim(), pinRec?.enabled ? oldPinIn.value.trim() : undefined);
+                savePinRecord(nextRec);
+                await onVaultProtectionChanged?.();
+                onPinStateChanged?.();
+                showToast(recoveryCode ? 'PIN saved. Save the one-time vault recovery key below.' : 'PIN and vault protection updated.');
+                render();
+              } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
             },
           }, pinRec?.enabled ? 'Change PIN' : 'Enable App PIN'),
           pinRec?.enabled ? el('button', {
@@ -131,13 +153,44 @@ export function renderLegalSettings(params: {
             onClick: async () => {
               const check = await verifyPinAttempt(pinRec, oldPinIn.value);
               if (!check.ok) { showToast(check.reason ?? 'Enter Current PIN to disable'); return; }
+              if (vaultProtected && hasWorkspaceData) {
+                showToast('PIN cannot be disabled while protected case data exists. Export your data first, or change the PIN instead.');
+                return;
+              }
+              if (vaultProtected) clearVaultProtectionForEmptyVault();
               savePinRecord(null);
+              await onVaultProtectionChanged?.();
               onPinStateChanged?.();
               showToast('App PIN disabled');
               render();
             },
           }, 'Disable PIN') : null,
+          pinRec?.enabled && vaultProtected ? el('button', {
+            className: 'btn btn-sm',
+            onClick: async () => {
+              try {
+                const check = await verifyPinAttempt(pinRec, oldPinIn.value);
+                if (!check.ok) throw new Error(check.reason ?? 'Enter the current PIN.');
+                recoveryCode = await rotateMasterVaultRecoveryCode(oldPinIn.value.trim());
+                render();
+                showToast('New recovery key created. The previous recovery key no longer works.');
+              } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+            },
+          }, 'Create New Recovery Key') : null,
         ),
+        !vaultProtected
+          ? el('div', { className: 'alert alert-warn' }, 'Document vault is not yet PIN-protected. Enable an app PIN before adding or opening vault documents.')
+          : null,
+        recoveryCode
+          ? el('div', { className: 'alert alert-warn', style: 'margin-top:12px;' },
+            el('strong', {}, 'One-time vault recovery key — save it securely now:'),
+            el('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;margin:8px 0;' }, recoveryCode),
+            el('button', {
+              className: 'btn btn-sm',
+              onClick: () => { recoveryCode = null; render(); },
+            }, 'I saved this recovery key'),
+          )
+          : null,
       ),
     );
 
@@ -273,16 +326,41 @@ export function renderLegalSettings(params: {
       },
     });
 
+    const recoveryCodeIn = el('input', {
+      className: 'input', type: 'password', autocomplete: 'off',
+      placeholder: 'Recovery key (new-device restore only)',
+    });
+    const restorePinIn = el('input', {
+      className: 'input', type: 'password', inputmode: 'numeric', autocomplete: 'new-password',
+      placeholder: 'New 8–12 digit PIN (new-device restore only)',
+    });
     const importFile = el('input', {
       type: 'file', accept: 'application/json,.json', style: 'display:none',
       onChange: async (ev: Event) => {
         const file = (ev.target as HTMLInputElement).files?.[0];
         if (!file) return;
         try {
-          const snap = JSON.parse(await file.text()) as LegalWorkspaceSnapshot;
+          if (recoveryCodeIn.value.trim()) {
+            const pinError = validatePinFormat(restorePinIn.value);
+            if (pinError) throw new Error(pinError);
+          }
+          const decoded = await decodePortableBackup(
+            await file.text(),
+            recoveryCodeIn.value.trim() || undefined,
+            restorePinIn.value.trim() || undefined,
+          );
+          if (decoded.recoveredVault) {
+            const recoveredPin = await createPinRecord(restorePinIn.value.trim());
+            savePinRecord(recoveredPin);
+            onPinStateChanged?.();
+          }
+          const snap = JSON.parse(decoded.plainWorkspace) as LegalWorkspaceSnapshot;
           if (snap.schemaVersion !== 1 || !snap.cases) throw new Error('Invalid backup file schema');
           repo.importSnapshot(snap);
-          showToast('Workspace restored from verified backup JSON');
+          await onVaultProtectionChanged?.();
+          showToast(decoded.encrypted
+            ? 'Workspace restored from encrypted backup.'
+            : 'Legacy plaintext backup restored and encrypted locally.');
           void refreshAsyncState();
         } catch (e) {
           showToast(e instanceof Error ? e.message : 'Restore failed');
@@ -292,20 +370,23 @@ export function renderLegalSettings(params: {
 
     container.appendChild(
       el('div', { className: 'card' },
-        el('div', { className: 'card-title' }, '26. 7-Day Smart Auto Google Drive Backup & Local Restore'),
-        el('div', { className: 'card-sub' }, 'Rust SHA-256 Change Detection: Same data = Skip | Changed = Upload -> Verify -> Delete Old'),
+        el('div', { className: 'card-title' }, '26. 7-Day Smart Google Drive Backup & Local Restore'),
+        el('div', { className: 'card-sub' }, 'Manual upload with encrypted payload, SHA-256 change detection, verification, and safe old-backup replacement.'),
+        el('div', { className: 'alert alert-info' }, 'New backups are encrypted using the PIN-protected vault key. Keep the recovery key safe; older plain JSON backups remain unencrypted.'),
         el('div', { className: due ? 'alert alert-warn' : 'alert alert-info', style: 'margin-top:8px;' },
           `Schedule Status: ${due ? 'Backup Due (7-day interval reached)' : 'Up to date'} | Last Status: ${backupState.lastStatus} | Last Sync: ${backupState.lastBackupAt ? new Date(backupState.lastBackupAt).toLocaleString('en-IN') : 'Never'}`,
         ),
         el('div', { className: 'kv-grid' },
           el('div', { className: 'kv-item' }, el('div', { className: 'kv-k' }, 'Current Workspace SHA-256'), el('div', { className: 'kv-v' }, `${currentHash.slice(0, 16)}...`)),
           el('div', { className: 'kv-item' }, el('div', { className: 'kv-k' }, 'Last Uploaded SHA-256'), el('div', { className: 'kv-v' }, backupState.lastBackupHash ? `${backupState.lastBackupHash.slice(0, 16)}...` : 'None')),
-          el('div', { className: 'kv-item' }, el('div', { className: 'kv-k' }, 'Data Changed?'), el('div', { className: 'kv-v' }, backupState.lastBackupHash === currentHash ? 'NO (Upload Will Skip)' : 'YES (Will Upload & Replace Old)')),
+          el('div', { className: 'kv-item' }, el('div', { className: 'kv-k' }, 'Data Changed?'), el('div', { className: 'kv-v' }, backupState.backupFormatVersion === 2 && backupState.lastBackupHash === currentHash ? 'NO (Upload Will Skip)' : 'YES (Will Upload & Replace Old)')),
           el('div', { className: 'kv-item' }, el('div', { className: 'kv-k' }, 'Drive File ID'), el('div', { className: 'kv-v' }, backupState.lastDriveFileId ?? 'None')),
         ),
         el('div', { className: 'form-grid' },
-          el('div', { className: 'field' }, el('label', {}, 'Auto-Backup Interval (Days)'), intervalIn),
+          el('div', { className: 'field' }, el('label', {}, 'Backup Due Interval (Days)'), intervalIn),
           el('div', { className: 'field' }, el('label', {}, 'Google Drive OAuth Token'), tokenIn),
+          el('div', { className: 'field' }, el('label', {}, 'Recovery key (new-device restore)'), recoveryCodeIn),
+          el('div', { className: 'field' }, el('label', {}, 'New PIN (new-device restore)'), restorePinIn),
         ),
         importFile,
         el('div', { className: 'row-actions' },
@@ -318,6 +399,9 @@ export function renderLegalSettings(params: {
                   snapshot: repo.exportSnapshot(),
                   state: backupState,
                   transport: new GoogleDriveRestTransport(accessToken.trim()),
+                  encodePayload: async (snapshot) => new TextEncoder().encode(
+                    await encodePortableBackup(JSON.stringify(snapshot)),
+                  ),
                   force: true,
                 });
                 backupState = res.state;
@@ -333,14 +417,16 @@ export function renderLegalSettings(params: {
           }, 'Run Smart Drive Backup Now'),
           el('button', {
             className: 'btn btn-success btn-sm',
-            onClick: () => {
-              const json = JSON.stringify(repo.exportSnapshot(), null, 2);
-              const blob = new Blob([json], { type: 'application/json' });
-              const url = URL.createObjectURL(blob);
-              const a = el('a', { href: url, download: `vyaj-legal-backup-${new Date().toISOString().slice(0, 10)}.json` });
-              a.click();
-              URL.revokeObjectURL(url);
-              showToast('Local verified backup JSON downloaded');
+            onClick: async () => {
+              try {
+                const json = await encodePortableBackup(JSON.stringify(repo.exportSnapshot()));
+                const blob = new Blob([json], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = el('a', { href: url, download: `vyaj-legal-backup-${new Date().toISOString().slice(0, 10)}.json` });
+                a.click();
+                URL.revokeObjectURL(url);
+                showToast('Encrypted local backup downloaded.');
+              } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
             },
           }, 'Download Local Backup JSON'),
           el('button', { className: 'btn btn-sm', onClick: () => importFile.click() }, 'Restore Backup JSON'),
@@ -348,23 +434,6 @@ export function renderLegalSettings(params: {
       ),
     );
 
-    container.appendChild(
-      el('div', { className: 'card' },
-        el('div', { className: 'card-title' }, 'Feature Flags & Performance Isolation'),
-        el('div', { className: 'row-actions' },
-          ...(['ENABLE_PDF_OCR_WORKER', 'ENABLE_GDRIVE_7DAY_AUTO_BACKUP', 'ENABLE_HEARING_REMINDERS'] as const).map((flagKey) =>
-            el('button', {
-              className: flags[flagKey] ? 'btn btn-success btn-sm' : 'btn btn-sm',
-              onClick: () => {
-                setFeatureFlag(flagKey, !flags[flagKey]);
-                showToast(`${flagKey} = ${!flags[flagKey]}`);
-                render();
-              },
-            }, `${flagKey}: ${flags[flagKey] ? 'ON' : 'OFF'}`),
-          ),
-        ),
-      ),
-    );
   };
 
   void refreshAsyncState();

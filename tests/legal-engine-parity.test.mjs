@@ -231,6 +231,37 @@ test('Case financial summary enforces Not verified, O21 R1(4) stop, and anti-dou
   assert.ok(sched.totalCourtInterestPaise < 2_520_000);
 });
 
+test('Court rate segments split interest periods and reject overlapping orders', () => {
+  const legalCase = {
+    id: 'rate-case', uid: 'u1', caseNumber: 'SCS/1/2026', cnr: 'CNR',
+    caseType: 'Civil Suit', category: 'Decreed', courtName: 'Court',
+    filingDate: '2026-01-01', plaintiffs: [], defendants: [], primaryDefendantName: 'Party',
+    originalPrincipalPaise: 10_000_000, originalInterestBps: 1800, claimAmountPaise: 10_000_000,
+    decreePrincipalPaise: 10_000_000, courtInterestBps: 900, courtInterestStartDate: '2026-01-01',
+    hasAppeal: false, stayActive: false, createdAt: 1, updatedAt: 1,
+  };
+  const rateChanges = [{
+    startDate: '2026-01-05', endDate: '2026-01-08', rateBps: 1800,
+    stage: 'order_modified',
+  }];
+  const schedule = calculateCourtInterestSchedule({
+    legalCase, asOfDate: '2026-01-11', recoveries: [], rateChanges,
+  });
+  assert.deepEqual(schedule.lines.map((line) => [line.startDate, line.endDate, line.rateBps]), [
+    ['2026-01-01', '2026-01-05', 900],
+    ['2026-01-05', '2026-01-08', 1800],
+    ['2026-01-08', '2026-01-11', 900],
+  ]);
+  assert.equal(schedule.totalCourtInterestPaise, schedule.lines.reduce((sum, line) => sum + line.interestPaise, 0));
+
+  const overlap = calculateCourtInterestSchedule({
+    legalCase, asOfDate: '2026-01-11', recoveries: [],
+    rateChanges: [...rateChanges, { ...rateChanges[0], startDate: '2026-01-07', endDate: '2026-01-09' }],
+  });
+  assert.match(overlap.warnings[0], /overlap/);
+  assert.equal(overlap.lines.length, 0);
+});
+
 test('Envelope AES-256-GCM PDF vault encrypts, verifies SHA-256, and blocks duplicates', async () => {
   await initLegalWasm(wasmBytes);
   const masterKey = await generateMasterVaultKey();
@@ -269,12 +300,12 @@ test('Envelope AES-256-GCM PDF vault encrypts, verifies SHA-256, and blocks dupl
   assert.deepEqual(restored, samplePdf);
 });
 
-test('firestore.rules covers all 17 subcollections, blocks dataUrl, and enforces append-only finance', () => {
+test('firestore.rules covers all 19 subcollections, blocks dataUrl, and enforces append-only finance', () => {
   const rules = fs.readFileSync('firestore.rules', 'utf8');
   const requiredSubcollections = [
-    'documents', 'advocates', 'feePayments', 'hearings', 'summons', 'bailiffVisits',
+    'documents', 'advocates', 'feePayments', 'hearings', 'tasks', 'summons', 'bailiffVisits',
     'judgments', 'decrees', 'decreeServices', 'executionCases', 'showCauseNotices',
-    'garnisheeNotices', 'recoveries', 'courtDeposits', 'withdrawals', 'expenses', 'auditLogs',
+    'garnisheeNotices', 'recoveries', 'courtDeposits', 'withdrawals', 'expenses', 'auditLogs', 'appeals',
   ];
   for (const sub of requiredSubcollections) {
     assert.ok(rules.includes(`match /${sub}/{docId}`), `Missing subcollection rule: ${sub}`);

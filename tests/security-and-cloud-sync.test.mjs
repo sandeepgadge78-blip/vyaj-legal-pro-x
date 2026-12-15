@@ -17,10 +17,11 @@ import { LegalCaseRepository } from '../.build-test/data/legal-case-repo.js';
 test('PIN Security enforces format, PBKDF2 hash, 5-attempt lockout, and idle timeout', async () => {
   assert.ok(validatePinFormat('123'));
   assert.ok(validatePinFormat('12ab'));
-  assert.equal(validatePinFormat('2580'), null);
+  assert.ok(validatePinFormat('2580'));
+  assert.equal(validatePinFormat('25801234'), null);
 
-  let rec = await createPinRecord('2580', 5);
-  const okRes = await verifyPinAttempt(rec, '2580', 1000);
+  let rec = await createPinRecord('25801234', 5);
+  const okRes = await verifyPinAttempt(rec, '25801234', 1000);
   assert.equal(okRes.ok, true);
 
   let now = 2000;
@@ -31,11 +32,11 @@ test('PIN Security enforces format, PBKDF2 hash, 5-attempt lockout, and idle tim
   }
   assert.ok(rec.lockedUntilMs > now);
 
-  const blocked = await verifyPinAttempt(rec, '2580', now + 5000);
+  const blocked = await verifyPinAttempt(rec, '25801234', now + 5000);
   assert.equal(blocked.ok, false);
   assert.ok(blocked.reason.includes('Try again'));
 
-  const unlocked = await verifyPinAttempt(rec, '2580', rec.lockedUntilMs + 1000);
+  const unlocked = await verifyPinAttempt(rec, '25801234', rec.lockedUntilMs + 1000);
   assert.equal(unlocked.ok, true);
   assert.equal(unlocked.updatedRecord.lockoutCount, 0);
 
@@ -94,6 +95,10 @@ test('Firebase Cloud Sync obeys append-only finance rules, strips undefined/data
     allocatedCostsPaise: 0, allocatedInterestPaise: 0, allocatedPrincipalPaise: 5_000_000,
     isReversal: false, createdAt: 2,
   }, true);
+  phoneRepo.addTask('c1', {
+    id: 'task-1', caseId: 'c1', title: 'Review decree copy', dueDate: '2026-12-20',
+    status: 'Open', priority: 'High', createdAt: 3, updatedAt: 3,
+  });
 
   const r1 = await syncWorkspaceWithAdapter({ uid: 'uid-1', repo: phoneRepo, adapter });
   assert.equal(r1.pushedCases, 1);
@@ -107,6 +112,7 @@ test('Firebase Cloud Sync obeys append-only finance rules, strips undefined/data
   assert.equal(r3.pulledCases, 1);
   const pcBundle = pcRepo.getCaseBundle('c1');
   assert.equal(pcBundle.recoveries.length, 1);
+  assert.equal(pcBundle.tasks[0].title, 'Review decree copy');
   assert.equal(pcBundle.courtDeposits.length, 1);
   assert.equal(pcBundle.recoveries[0].amountPaise, 5_000_000);
 });

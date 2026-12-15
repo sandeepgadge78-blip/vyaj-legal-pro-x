@@ -6,10 +6,11 @@ import {
   computeAdvisoryAttachableSalaryPaise,
   computeRecoveryAllocation,
   formatRupeesFromPaise,
+  parseIsoDate,
 } from '../core/legal-case-engine.js';
 import type { LegalCaseBundle, LegalCaseRepository } from '../data/legal-case-repo.js';
 import { openVaultDocumentAction, storeEncryptedVaultFile } from '../data/vault-service.js';
-import type { CaseCategory, CourtFeeRefundStatus, DocumentCategory, ExpenseCategory, Order37Stage, RecoverySource, SettlementMode, WrittenStatementStatus } from '../types/legal.js';
+import type { CaseCategory, CourtFeeRefundStatus, DocumentCategory, ExpenseCategory, Order37Stage, RateSegment, RecoverySource, SettlementMode, WrittenStatementStatus } from '../types/legal.js';
 import { clearNode, el, makeId, rupeesInputToPaise, showToast, todayIso } from '../ui/dom-utils.js';
 import { openSmartPdfImportModal } from './legal-pdf-import.js';
 
@@ -648,6 +649,21 @@ export function renderCaseWorkspace(params: {
       const jIntStart = el('input', { className: 'input', type: 'date', value: c.courtInterestStartDate ?? c.judgmentDate ?? '' });
       const jCosts = el('input', { className: 'input', type: 'number', value: String((c.courtAwardedCostsPaise ?? 0) / 100) });
       panel.appendChild(el('div', { className: 'form-grid' }, field('Judgment Date', jDate), field('Court-Awarded Principal (Rs)', jPrin), field('Court-Approved Rate (%)', jRate), field('Court Interest Start Date', jIntStart), field('Awarded Costs (Rs)', jCosts)));
+      const rateSegmentsInput = el('textarea', {
+        className: 'input',
+        rows: '5',
+        placeholder: 'YYYY-MM-DD | YYYY-MM-DD | rate % | stage | order reference (optional)',
+      }, (c.courtRateSegments ?? []).map((segment) => [
+        segment.startDate,
+        segment.endDate,
+        String(segment.rateBps / 100),
+        segment.stage,
+        segment.orderRef ?? '',
+      ].join(' | ')).join('\n'));
+      panel.appendChild(el('div', { className: 'field', style: 'margin-top:12px;' },
+        el('label', {}, 'Court-ordered rate changes (end date is exclusive; one segment per line)'),
+        rateSegmentsInput,
+      ));
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
         onClick: () => {
@@ -662,8 +678,51 @@ export function renderCaseWorkspace(params: {
           showToast('Judgment terms saved');
         },
       }, 'Save Judgment Terms'));
+      panel.appendChild(el('button', {
+        className: 'btn btn-sm',
+        style: 'margin:8px 0;',
+        onClick: () => {
+          try {
+            const segments = parseRateSegmentsInput(rateSegmentsInput.value);
+            repo.updateCase(caseId, { courtRateSegments: segments });
+            showToast(`${segments.length} court rate segment(s) saved.`);
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : String(error));
+          }
+        },
+      }, 'Save Rate Segments'));
       renderDocSection(panel, 'Judgment Order PDFs', ['Judgment'], bundle, { isSubSection: true });
       return;
+    }
+
+    function parseRateSegmentsInput(raw: string): RateSegment[] {
+      const rows = raw.split(/\r?\n/).map((row) => row.trim()).filter(Boolean);
+      const segments = rows.map((row, index): RateSegment => {
+        const [startDate = '', endDate = '', rateText = '', stageText = '', ...orderRefParts] = row.split('|').map((part) => part.trim());
+        const rate = Number(rateText);
+        const stages: RateSegment['stage'][] = ['pre_suit', 'pendente_lite', 'post_decree', 'order_modified'];
+        if (!parseIsoDate(startDate) || !parseIsoDate(endDate) || startDate >= endDate) {
+          throw new Error(`Rate segment line ${index + 1} needs valid dates and an end date after its start date.`);
+        }
+        if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+          throw new Error(`Rate segment line ${index + 1} must use a rate between 0% and 100%.`);
+        }
+        if (!stages.includes(stageText as RateSegment['stage'])) {
+          throw new Error(`Rate segment line ${index + 1} has an invalid stage.`);
+        }
+        return {
+          startDate,
+          endDate,
+          rateBps: Math.round(rate * 100),
+          stage: stageText as RateSegment['stage'],
+          orderRef: orderRefParts.join(' | ') || undefined,
+        };
+      });
+      const ordered = [...segments].sort((a, b) => a.startDate.localeCompare(b.startDate));
+      if (ordered.some((segment, index) => index > 0 && segment.startDate < ordered[index - 1]!.endDate)) {
+        throw new Error('Court rate segments cannot overlap.');
+      }
+      return segments;
     }
 
     if (tab === 'decree') {

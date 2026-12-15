@@ -6,6 +6,7 @@ export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 export interface DriveBackupState {
   enabled: boolean;
   intervalDays: number; // default 7
+  backupFormatVersion: 1 | 2;
   lastBackupAt: number | null;
   lastBackupHash: string | null;
   lastDriveFileId: string | null;
@@ -31,6 +32,7 @@ export function createInitialBackupState(): DriveBackupState {
   return {
     enabled: true,
     intervalDays: 7,
+    backupFormatVersion: 2,
     lastBackupAt: null,
     lastBackupHash: null,
     lastDriveFileId: null,
@@ -63,6 +65,7 @@ export async function computeSnapshotFingerprint(snapshot: LegalWorkspaceSnapsho
 
 export function isBackupDue(state: DriveBackupState, nowMs: number = Date.now()): boolean {
   if (!state.enabled) return false;
+  if (state.lastBackupHash && state.backupFormatVersion < 2) return true;
   if (state.lastBackupAt === null) return true;
   const intervalMs = Math.max(1, state.intervalDays) * 24 * 60 * 60 * 1000;
   return nowMs - state.lastBackupAt >= intervalMs;
@@ -79,20 +82,22 @@ export async function executeSmartDriveBackup(params: {
   snapshot: LegalWorkspaceSnapshot;
   state: DriveBackupState;
   transport: DriveBackupTransport;
+  encodePayload: (snapshot: LegalWorkspaceSnapshot) => Promise<Uint8Array>;
   nowMs?: number;
   force?: boolean;
 }): Promise<SmartBackupRunResult> {
-  const { snapshot, state, transport, nowMs = Date.now(), force = false } = params;
-  const { canonicalBytes, sha256 } = await computeSnapshotFingerprint(snapshot);
+  const { snapshot, state, transport, encodePayload, nowMs = Date.now(), force = false } = params;
+  const { sha256 } = await computeSnapshotFingerprint(snapshot);
 
   if (!force && !isBackupDue(state, nowMs)) {
     return { status: 'not_due', hash: sha256, state };
   }
 
   // Zero Duplicate Rule: if data is unchanged, do NOT upload!
-  if (state.lastBackupHash && state.lastBackupHash === sha256) {
+  if (state.backupFormatVersion === 2 && state.lastBackupHash && state.lastBackupHash === sha256) {
     const updated: DriveBackupState = {
       ...state,
+      backupFormatVersion: 2,
       lastBackupAt: nowMs,
       lastStatus: 'skipped_unchanged',
     };
@@ -100,11 +105,12 @@ export async function executeSmartDriveBackup(params: {
   }
 
   const dateTag = new Date(nowMs).toISOString().slice(0, 10);
-  const fileName = `vyaj-legal-pro-x-backup-${dateTag}-${sha256.slice(0, 8)}.json`;
-  const { fileId: newFileId } = await transport.uploadBackup(fileName, canonicalBytes, sha256);
+  const encryptedBytes = await encodePayload(snapshot);
+  const fileName = `vyaj-legal-pro-x-backup-${dateTag}-${sha256.slice(0, 8)}.json.enc`;
+  const { fileId: newFileId } = await transport.uploadBackup(fileName, encryptedBytes, sha256);
 
   // Strict Verify-before-Delete: never delete previous backup unless new one is 100% verified
-  const verified = await transport.verifyBackup(newFileId, canonicalBytes.byteLength, sha256);
+  const verified = await transport.verifyBackup(newFileId, encryptedBytes.byteLength, sha256);
   if (!verified) {
     const failedState: DriveBackupState = { ...state, lastStatus: 'verify_failed' };
     return { status: 'verify_failed', hash: sha256, newFileId, state: failedState };
@@ -118,6 +124,7 @@ export async function executeSmartDriveBackup(params: {
 
   const nextState: DriveBackupState = {
     ...state,
+    backupFormatVersion: 2,
     lastBackupAt: nowMs,
     lastBackupHash: sha256,
     lastDriveFileId: newFileId,
@@ -144,7 +151,7 @@ export class GoogleDriveRestTransport implements DriveBackupTransport {
     const boundary = `vyaj_boundary_${Date.now()}`;
     const metadata = JSON.stringify({
       name: fileName,
-      mimeType: 'application/json',
+      mimeType: 'application/octet-stream',
       appProperties: { vyajSha256: sha256, app: 'vyaj-legal-pro-x' },
     });
 

@@ -72,55 +72,66 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // 5. Summons
+      // 5. Case tasks and deadlines
+      match /tasks/{docId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && isSafeText(request.resource.data.title, 240)
+          && isSafeText(request.resource.data.dueDate, 10)
+          && request.resource.data.status in ['Open', 'Completed', 'Cancelled']
+          && request.resource.data.priority in ['Low', 'Normal', 'High', 'Urgent'];
+        allow delete: if false;
+      }
+
+      // 6. Summons
       match /summons/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 6. Bailiff Visits
+      // 7. Bailiff Visits
       match /bailiffVisits/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 7. Judgments
+      // 8. Judgments
       match /judgments/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 8. Decrees
+      // 9. Decrees
       match /decrees/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 9. Decree Services
+      // 10. Decree Services
       match /decreeServices/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 10. Darkhast / Execution Cases
+      // 11. Darkhast / Execution Cases
       match /executionCases/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 11. Show Cause Notices
+      // 12. Show Cause Notices
       match /showCauseNotices/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 12. Garnishee Notices
+      // 13. Garnishee Notices
       match /garnisheeNotices/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;
       }
 
-      // 13. Recoveries (Append-only; audited reversal required)
+      // 14. Recoveries (Append-only; audited reversal required)
       match /recoveries/{docId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid)
@@ -129,7 +140,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 14. Court Deposits (Append-only)
+      // 15. Court Deposits (Append-only)
       match /courtDeposits/{docId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid)
@@ -138,7 +149,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 15. Withdrawals (Append-only; reversal required)
+      // 16. Withdrawals (Append-only; reversal required)
       match /withdrawals/{docId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid)
@@ -147,7 +158,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 16. Expenses (Append-only; reversal required)
+      // 17. Expenses (Append-only; reversal required)
       match /expenses/{docId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid)
@@ -156,14 +167,14 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 17. Immutable Audit Logs
+      // 18. Immutable Audit Logs
       match /auditLogs/{docId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid);
         allow update, delete: if false;
       }
 
-      // 18. Appeals & Stay Orders (Section 21)
+      // 19. Appeals & Stay Orders (Section 21)
       match /appeals/{docId} {
         allow read, create, update: if isOwner(uid);
         allow delete: if false;

@@ -88,6 +88,21 @@ export interface RateSegment {
   orderRef?: string;
 }
 
+export type CaseTaskStatus = 'Open' | 'Completed' | 'Cancelled';
+export type CaseTaskPriority = 'Low' | 'Normal' | 'High' | 'Urgent';
+
+export interface CaseTaskRecord {
+  id: string;
+  caseId: string;
+  title: string;
+  dueDate: string;
+  status: CaseTaskStatus;
+  priority: CaseTaskPriority;
+  notes?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface LegalCase {
   id: string;
   uid: string;
@@ -129,6 +144,7 @@ export interface LegalCase {
   courtInterestBps?: number;         // e.g. 900 = 9%
   courtInterestStartDate?: string;
   courtInterestEndDate?: string;
+  courtRateSegments?: RateSegment[];
   interestBasis?: 'principal_adjudged' | 'decreetal_amount';
   paymentPeriodDays?: number;
   courtAwardedCostsPaise?: number;

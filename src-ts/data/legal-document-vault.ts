@@ -41,11 +41,15 @@ export async function generateMasterVaultKey(): Promise<CryptoKey> {
   );
 }
 
-export async function derivePinKey(pinOrPassphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+export async function derivePinKey(
+  pinOrPassphrase: string,
+  salt: Uint8Array,
+  iterations: number = PBKDF2_ITERATIONS,
+): Promise<CryptoKey> {
   const enc = new TextEncoder().encode(pinOrPassphrase);
   const baseKey = await globalThis.crypto.subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveKey']);
   return globalThis.crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: toArrayBuffer(salt), iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: toArrayBuffer(salt), iterations, hash: 'SHA-256' },
     baseKey,
     { name: 'AES-GCM', length: 256 },
     false,
