@@ -93,7 +93,7 @@ const CNR_COURT_PREFIX: Record<string, string> = {
 const DATE_TOKEN_RE = String.raw`(?:\d{1,2}[ \t]*(?:st|nd|rd|th)?[ \t]+(?:day[ \t]+of[ \t]+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?[ \t]+\d{4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[ \t]+\d{1,2}[ \t]*(?:st|nd|rd|th)?,?[ \t]+\d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})`;
 const RATE_TOKEN_RE = String.raw`(\d{1,2}(?:\.\d{1,2})?)[ \t]*(?:%|per[ \t]*cent|percent)`;
 
-const NON_NAME_STOP_RE = /\b(?:date\s+of|institution|filed|filing|submitted|argued|hereby|directed|prayed|failed|states\s+that|says\s+that|the\s+suit|judgment|order|versus|decree|recovery|interest|principal|rupees|appearing|none\s+for|ex-?parte)\b/i;
+const NON_NAME_STOP_RE = /\b(?:date\s+of|institution|filed|filing|submitted|argued|hereby|directed|prayed|failed|states\s+that|says\s+that|the\s+suit|judgment|order|versus|decree|recovery|interest|principal|rupees|appearing|none\s+for|ex-?parte|inhabitant|aged\s+about|having\s+his|having\s+her|gist\s+of|prayer|affidavit|constituted\s+attorney)\b/i;
 
 export function isPlausiblePersonName(raw: string): boolean {
   const s = raw.trim();
@@ -112,6 +112,10 @@ export function normalizeLegalText(raw: string): string {
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201c\u201d]/g, '"')
     .replace(/\r\n?/g, '\n');
+}
+
+function cleanCapturedAddress(raw: string): string {
+  return raw.replace(/\s+/g, ' ').replace(/^(?:address\s+at|at)\s*[:,-]?\s*/i, '').replace(/^[\s:,-]+/, '').replace(/[.,;:-]+$/, '').trim();
 }
 
 export function decodeCnr(raw: string): DecodedCnr | null {
@@ -382,87 +386,105 @@ function parseCauseTitleParties(pages: PageText[]): {
   plaintiffName?: ExtractedField<string>;
   plaintiffAddress?: ExtractedField<string>;
   plaintiffOccupation?: ExtractedField<string>;
+  constitutedAttorney?: ExtractedField<string>;
   defendantName?: ExtractedField<string>;
   defendantHomeAddress?: ExtractedField<string>;
   defendantOfficeAddress?: ExtractedField<string>;
   defendantOccupation?: ExtractedField<string>;
 } {
   const result: ReturnType<typeof parseCauseTitleParties> = {};
-  const headerPages = pages.slice(0, 2);
-  const causeText = headerPages.map((p) => p.text).join('\n');
-  const usedOcr = headerPages.some((p) => p.usedOcr);
-
-  const versusMatch = /\n[ \t]*(?:V[ \t]*E[ \t]*R[ \t]*S[ \t]*U[ \t]*S|Versus|V\/s\.?|Vs\.?)[ \t]*\n/i.exec(causeText);
-  if (!versusMatch) return result;
-
-  const beforeVs = causeText.slice(0, versusMatch.index);
-  const afterVsFull = causeText.slice(versusMatch.index + versusMatch[0].length);
-  const defEndIdx = afterVsFull.search(/(?:\.{2,}[ \t]*Defendants?\b|\bAppearances?\b|\bCORAM\b|:?[ \t]*J[ \t]*U[ \t]*D[ \t]*G[ \t]*M[ \t]*E[ \t]*N[ \t]*T[ \t]*:?|\bLd\.?[ \t]*Adv)/i);
-  const defBlock = defEndIdx > 0 ? afterVsFull.slice(0, defEndIdx) : afterVsFull.slice(0, 950);
-
-  const plStartMatch = /(?:CNR[ \t]*(?:No\.?)?[^\n]*\n|(?:SUIT|DARKHAST|APPLICATION)[ \t]+NO\.?[^\n]*\n|Between[ \t]*:?[ \t]*\n)/gi;
-  let plStart = 0;
-  let pm: RegExpExecArray | null;
-  while ((pm = plStartMatch.exec(beforeVs)) !== null) {
-    plStart = pm.index + pm[0].length;
-  }
-  const plBlockRaw = beforeVs.slice(plStart).replace(/\.{2,}[ \t]*Plaintiffs?(?:[ \t]*\/[ \t]*Decree[ \t]+Holder)?\b[\s\S]*$/i, '').trim();
+  const homeAddrRe = /(?:having\s+(?:his|her|their)\s+(?:office\s+and\s+)?residence\s+(?:address\s+)?at|residence\s+address\s+at|residential\s+address|home\s+address|residing\s+at|r\/at|r\/o)\s*[:,-]?\s*([\s\S]{6,320}?)(?=\s*(?:[.,;]?\s*and\s+also\s+having|\bMob\.?\s*No\.?|\bTel\.?|\.{2,}\s*(?:Defendant|Plaintiff)|\n[ \t]*(?:Defendant|Plaintiff)\.?[ \t]*\n|\boffice\s+address\s+at|\bworking\s+at|\bemployed\s+at|\n\s*\n|$))/i;
+  const officeAddrRe = /(?:(?:and\s+also\s+)?having\s+(?:his|her|their)\s+office\s+(?:address\s+)?at|office\s+address\s+at|office\s+address|office\s+at|working\s+(?:as|at)|employed\s+at|service\s+at|also\s+at)\s*[:,-]?\s*([\s\S]{6,320}?)(?=\s*(?:\(?\s*Id\.?\s*No\.?|\.{2,}\s*(?:Defendant|Plaintiff)|\n[ \t]*Defendants?\.?[ \t]*(?:\n|$)|Appearances?|CORAM|JUDGM?ENT|THE\s+PLAINTIFF|\n\s*\n|$))/i;
+  const occRe = /(?:Occ(?:upation)?\.?|Designation)[ \t]*[:.-]+[ \t]*([^\n,(]{2,55})/i;
 
   const pickPartyName = (block: string): string | null => {
-    const lines = block
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.length >= 3 && !/^(?:IN[ \t]+THE|BEFORE|CORAM|CNR|CASE|SUIT|AT[ \t]+MUMBAI|AT[ \t]+GREATER|\d+\.|OR\b|Exhibit|BOMBAY[ \t]+CITY)/i.test(l));
+    const lines = block.split('\n').map((l) => l.trim()).filter((l) =>
+      l.length >= 3 && !/^(?:IN[ \t]+THE|BEFORE|CORAM|CNR|CASE|SUIT|SUMMARY[ \t]+SUIT|CITY[ \t]+CIVIL|COURT[ \t]+ROOM|AT[ \t]+MUMBAI|AT[ \t]+GREATER|FOR[ \t]+GREATER|\d+\.?$|OR\b|Exhibit|U\/O|BOMBAY[ \t]+CITY|VERSUS|V\/S|VS\.?$|THROUGH\s+HER|THROUGH\s+HIS|PLAINTIFF\.?$|DEFENDANT\.?$)/i.test(l),
+    );
     for (const line of lines) {
       const cleaned = line
         .replace(/^(?:\d+[ \t]*[.)][ \t]*)/, '')
-        .replace(/,?[ \t]*(?:Age|Aged|Adult|Occ(?:upation)?|R\/at|Residing)[\s\S]*$/i, '')
+        .replace(/^(?:Ar\.|Mr\.|Mrs\.|Ms\.|Smt\.|Shri\.?)[ \t]+(?=[A-Z])/i, (m) => (m.toLowerCase().startsWith('ar.') ? 'Mr. ' : m))
+        .replace(/,?[ \t]*(?:of[ \t]+Mumb\w*|an[ \t]+adult|Age|Aged|Adult|Occ(?:upation)?|having[ \t]+(?:his|her|their)|R\/at|Residing)[\s\S]*$/i, '')
         .replace(/\.{2,}[ \t]*(?:Plaintiff|Defendant|Decree[ \t]+Holder|Judgment[ \t]+Debtor)[\s\S]*$/i, '')
-        .replace(/[.,;:]+$/, '')
-        .trim();
+        .replace(/[.,;:]+$/, '').trim();
       if (isPlausiblePersonName(cleaned)) return cleaned;
     }
     return null;
   };
 
-  const plName = pickPartyName(plBlockRaw);
-  if (plName) {
-    result.plaintiffName = {
-      value: plName,
-      confidence: usedOcr ? 'check' : 'high',
-      sourcePage: 1,
-      snippet: plBlockRaw.slice(0, 140).replace(/\s+/g, ' '),
-    };
+  let bestWindow: { text: string; pageNumber: number; usedOcr: boolean; richness: number } | null = null;
+  for (let i = 0; i < pages.length; i++) {
+    const p1 = pages[i]!;
+    const p2 = pages[i + 1];
+    const combined = p2 ? `${p1.text}\n${p2.text}` : p1.text;
+    if (!/\n[ \t]*(?:V[ \t]*E[ \t]*R[ \t]*S[ \t]*U[ \t]*S|Versus|V\/s\.?|Vs\.?)[ \t]*\n/i.test(combined)) continue;
+    let richness = 1 + (p1.pageNumber === 1 ? 2 : 0) + (homeAddrRe.test(combined) ? 5 : 0) + (officeAddrRe.test(combined) ? 5 : 0);
+    if (!bestWindow || richness > bestWindow.richness) {
+      bestWindow = { text: combined, pageNumber: p1.pageNumber, usedOcr: p1.usedOcr || Boolean(p2?.usedOcr), richness };
+    }
   }
-  const plAddr = findInText(plBlockRaw, 1, usedOcr, [
-    /(?:Residing[ \t]+at|R\/at|R\/o|Address)[ \t]*[:,-]?[ \t]+([^\n]{6,200}(?:\n(?![.\s]*Plaintiff)[^\n]{3,120})?)/i,
-  ], 'check');
-  if (plAddr) result.plaintiffAddress = plAddr;
-  const plOcc = findInText(plBlockRaw, 1, usedOcr, [
-    /(?:Occ(?:upation)?|Business|Service)[ \t]*[:.-][ \t]*([^\n,]{3,60})/i,
-  ], 'check');
+  if (!bestWindow) return result;
+
+  const { text: causeText, pageNumber: basePage, usedOcr } = bestWindow;
+  const versusMatch = /\n[ \t]*(?:V[ \t]*E[ \t]*R[ \t]*S[ \t]*U[ \t]*S|Versus|V\/s\.?|Vs\.?)[ \t]*\n/i.exec(causeText);
+  if (!versusMatch) return result;
+
+  const beforeVsRaw = causeText.slice(0, versusMatch.index);
+  const afterVsRaw = causeText.slice(versusMatch.index + versusMatch[0].length);
+
+  let plEndInBefore = beforeVsRaw.length;
+  let defPrefixFromBefore = '';
+  const plMarkerMatch = /(?:^|\n)[ \t]*(?:\.{2,}[ \t]*)?Plaintiffs?\.?[ \t]*(?:\n|$)/i.exec(beforeVsRaw);
+  if (plMarkerMatch) {
+    const afterPlMarker = beforeVsRaw.slice(plMarkerMatch.index + plMarkerMatch[0].length);
+    const pinMatches = Array.from(afterPlMarker.matchAll(/\b\d{3}[ \t]?\d{3}\.?\s*\n/g));
+    if (pinMatches.length > 0) {
+      const lastPin = pinMatches[pinMatches.length - 1]!;
+      const splitOff = plMarkerMatch.index + plMarkerMatch[0].length + (lastPin.index ?? 0) + lastPin[0].length;
+      const tail = beforeVsRaw.slice(splitOff).trim();
+      if (tail.length >= 4 && !/constituted\s+attorney/i.test(tail)) {
+        plEndInBefore = plMarkerMatch.index;
+        defPrefixFromBefore = tail + '\n';
+      }
+    } else {
+      plEndInBefore = plMarkerMatch.index;
+      if (afterPlMarker.trim().length >= 4 && !/constituted\s+attorney/i.test(afterPlMarker)) {
+        defPrefixFromBefore = afterPlMarker.trim() + '\n';
+      }
+    }
+  }
+
+  const plHeaderStartRe = /(?:CNR[ \t]*(?:No\.?)?[^\n]*\n|(?:SUMMARY|SPECIAL|REGULAR|SHORT\s+CAUSE)?[ \t]*(?:SUIT|DARKHAST|APPLICATION)[ \t]+NO\.?[^\n]*\n|U\/O\.?[ \t]*XXXVII[^\n]*\n|Between[ \t]*:?[ \t]*\n)/gi;
+  let plStart = 0;
+  let pm: RegExpExecArray | null;
+  while ((pm = plHeaderStartRe.exec(beforeVsRaw.slice(0, plEndInBefore))) !== null) plStart = pm.index + pm[0].length;
+  const plBlockRaw = beforeVsRaw.slice(plStart, plEndInBefore).replace(/\.{2,}[ \t]*Plaintiffs?[\s\S]*$/i, '').trim();
+
+  const poaMatch = /Through\s+(?:her|his|their)\s+(?:duly\s+)?constituted\s+attorney,?\s*\n?\s*(?:Plaintiff\s*\n\s*)?([A-Z][A-Za-z.\s]{3,55}?)(?=\s*(?:of\s+Mumb|\n|,|Aged|Age|an\s+adult|$))/i.exec(beforeVsRaw);
+  if (poaMatch?.[1]) {
+    const poaName = poaMatch[1].replace(/of\s*Mumb\w*$/i, '').replace(/Gadgeof$/i, 'Gadge').trim();
+    if (isPlausiblePersonName(poaName)) result.constitutedAttorney = { value: poaName, confidence: usedOcr ? 'check' : 'high', sourcePage: basePage, snippet: poaMatch[0].replace(/\s+/g, ' ').slice(0, 120) };
+  }
+
+  const defCombined = defPrefixFromBefore + afterVsRaw;
+  const defEndIdx = defCombined.search(/(?:\.{2,}[ \t]*Defendants?\b|\n[ \t]*Defendants?\.?[ \t]*(?:\n|$)|\bAppearances?\b|\bTHE[ \t]+PLAINTIFF[ \t]+ABOVENAMED\b|\bCORAM\b|:?[ \t]*J[ \t]*U[ \t]*D[ \t]*G[ \t]*M[ \t]*E[ \t]*N[ \t]*T[ \t]*:?)/i);
+  const defBlock = defEndIdx > 0 ? defCombined.slice(0, defEndIdx) : defCombined.slice(0, 1300);
+
+  const plName = pickPartyName(plBlockRaw);
+  if (plName) result.plaintiffName = { value: plName, confidence: usedOcr ? 'check' : 'high', sourcePage: basePage, snippet: plBlockRaw.slice(0, 140).replace(/\s+/g, ' ') };
+  const plHomeM = homeAddrRe.exec(plBlockRaw);
+  if (plHomeM?.[1] && cleanCapturedAddress(plHomeM[1]).length >= 6) result.plaintiffAddress = { value: cleanCapturedAddress(plHomeM[1]), confidence: usedOcr ? 'check' : 'high', sourcePage: basePage, snippet: cleanCapturedAddress(plHomeM[1]) };
+  const plOcc = findInText(plBlockRaw, basePage, usedOcr, [occRe], 'check');
   if (plOcc) result.plaintiffOccupation = plOcc;
 
   const defName = pickPartyName(defBlock);
-  if (defName) {
-    result.defendantName = {
-      value: defName,
-      confidence: usedOcr ? 'check' : 'high',
-      sourcePage: 1,
-      snippet: defBlock.slice(0, 140).replace(/\s+/g, ' '),
-    };
-  }
-  const defHome = findInText(defBlock, 1, usedOcr, [
-    /(?:Home[ \t]+Address|Residential[ \t]+Address|Residing[ \t]+at|R\/at|R\/o)[ \t]*[:,-]?[ \t]+([^\n]{6,200}(?:\n(?!Office|Working|Employed)[^\n]{3,120})?)/i,
-  ], 'check');
-  if (defHome) result.defendantHomeAddress = defHome;
-  const defOff = findInText(defBlock, 1, usedOcr, [
-    /(?:Office[ \t]+Address|Office[ \t]+at|Working[ \t]+(?:as|at)|Employed[ \t]+at|Service[ \t]+at|Also[ \t]+at)[ \t]*[:,-]?[ \t]+([^\n]{6,200})/i,
-  ], 'check');
-  if (defOff) result.defendantOfficeAddress = defOff;
-  const defOcc = findInText(defBlock, 1, usedOcr, [
-    /(?:Occ(?:upation)?|Designation|Service)[ \t]*[:.-][ \t]*([^\n,]{3,60})/i,
-  ], 'check');
+  if (defName) result.defendantName = { value: defName, confidence: usedOcr ? 'check' : 'high', sourcePage: basePage, snippet: defBlock.slice(0, 140).replace(/\s+/g, ' ') };
+  const defHomeM = homeAddrRe.exec(defBlock);
+  if (defHomeM?.[1] && cleanCapturedAddress(defHomeM[1]).length >= 6) result.defendantHomeAddress = { value: cleanCapturedAddress(defHomeM[1]), confidence: usedOcr ? 'check' : 'high', sourcePage: basePage, snippet: cleanCapturedAddress(defHomeM[1]) };
+  const defOffM = officeAddrRe.exec(defBlock);
+  if (defOffM?.[1] && cleanCapturedAddress(defOffM[1]).length >= 6) result.defendantOfficeAddress = { value: cleanCapturedAddress(defOffM[1]), confidence: usedOcr ? 'check' : 'high', sourcePage: basePage, snippet: cleanCapturedAddress(defOffM[1]) };
+  const defOcc = findInText(defBlock, basePage, usedOcr, [occRe], 'check');
   if (defOcc) result.defendantOccupation = defOcc;
 
   return result;
@@ -622,21 +644,21 @@ export async function buildPdfImportDraft(params: {
   }
 
   setField('filingDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Filing[ \t]*Date|Date[ \t]+of[ \t]+Filing|Date[ \t]+of[ \t]+Institution|Date[ \t]+of[ \t]+Presentation|Instituted[ \t]+on|Presented[ \t]+on|Lodged[ \t]+on|Suit[ \t]+(?:filed|lodged)[ \t]+on|Filed[ \t]+on)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:Suit[ \t]+Lodged[ \t]+on|Filing[ \t]*Date|Date[ \t]+of[ \t]+Filing|Date[ \t]+of[ \t]+Institution|Date[ \t]+of[ \t]+Presentation|Instituted[ \t]+on|Presented[ \t]+on|Lodged[ \t]+on|Suit[ \t]+(?:filed|lodged)[ \t]+on|Filed[ \t]+on)[\s:|-]{1,14}(${DATE_TOKEN_RE})`, 'i'), weight: 96 },
   ]));
   setField('registrationDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Registration[ \t]*Date|Date[ \t]+of[ \t]+Registration|Registered[ \t]+on)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:Suit[ \t]+Admitted[ \t]+on|Registration[ \t]*Date|Date[ \t]+of[ \t]+Registration|Registered[ \t]+on|Admitted[ \t]+on)[\s:|-]{1,14}(${DATE_TOKEN_RE})`, 'i'), weight: 96 },
   ]));
 
   // 2. Court Details (text match first + CNR Establishment Code auto-fallback)
   const rawCourt = pickBest(pages, [
-    { re: /(?:IN[ \t]+THE[ \t]+COURT[ \t]+OF[ \t]+(?:THE[ \t]+)?)([^\n\r]{5,110}(?:\n[ \t]*(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45})?)/i, weight: 95 },
-    { re: /\bIN[ \t]+THE[ \t]+((?:HON'?BLE[ \t]+)?(?:BOMBAY[ \t]+)?(?:CITY[ \t]+CIVIL|SMALL[ \t]+CAUSES|HIGH|DISTRICT|COMMERCIAL)[ \t]+COURT[^\n\r]{0,90}(?:\n[ \t]*(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45})?)/i, weight: 92 },
+    { re: /(?:IN[ \t]+THE[ \t]+COURT[ \t]+OF[ \t]+(?:THE[ \t]+)?)([^\n\r]{5,110}(?:\n[ \t]*(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45})?)/i, weight: 96 },
+    { re: /(?:^|\n)[ \t]*((?:Bombay[ \t]+)?City[ \t]+Civil[ \t]+(?:and|&)[ \t]+Sessions[ \t]+Court[^\n\r]{0,70})/i, weight: 95 },
+    { re: /\bIN[ \t]+THE[ \t]+((?:HON'?BLE[ \t]+)?(?:BOMBAY|MUMBA[IY])[ \t]+(?:CITY[ \t]+CIVIL|SMALL[ \t]+CAUSES|HIGH|DISTRICT|COMMERCIAL)[ \t]+COURT[^\n\r]{0,90}(?:\n[ \t]*(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45})?)/i, weight: 92 },
     { re: /(?:Court[ \t]*Name)[ \t]*[:\-][ \t]*([^\n\r]{5,110})/i, weight: 88 },
-    { re: /\b((?:BOMBAY[ \t]+)?CITY[ \t]+CIVIL[ \t]+COURT(?:[ \t]+(?:AT|FOR)[ \t]+[A-Za-z ,]{3,45}|,[ \t]*[A-Za-z ]{3,35})?)/i, weight: 78 },
   ]);
   if (rawCourt) {
-    setField('courtName', { ...rawCourt, value: rawCourt.value.replace(/^HON'?BLE[ \t]+/i, '').trim() });
+    setField('courtName', { ...rawCourt, value: rawCourt.value.replace(/^HON'?BLE[ \t]+/i, '').replace(/\bMUMBAY\b/gi, 'MUMBAI').trim() });
   } else if (decodedCnr?.courtName && fields['cnr']) {
     setField('courtName', {
       value: decodedCnr.courtName,
@@ -680,58 +702,36 @@ export async function buildPdfImportDraft(params: {
     { re: /\b(?:AT|FOR)[ \t]+(GREATER[ \t]+BOMBAY|GREATER[ \t]+MUMBAI|BOMBAY|MUMBAI|THANE|PUNE|NAVI[ \t]+MUMBAI)\b/i, weight: 75, confidence: 'check' },
   ]));
 
-  // 3 & 4. Plaintiff & Defendant (mandatory colon/dash for labeled lines + Versus Cause Title)
-  setField('plaintiffName', pickBest(pages, [
-    {
-      re: /(?:^|\n)[ \t]*Plaintiff(?:[ \t]*Name)?[ \t]*[:\-][ \t]*([^\n\r,]{3,90}?)(?=[ \t]{2,}|\n|$)/i,
-      weight: 92,
-      validate: isPlausiblePersonName,
-    },
-  ]));
-  setField('defendantName', pickBest(pages, [
-    {
-      re: /(?:^|\n)[ \t]*(?:Defendant(?:[ \t]*Name)?|Judgment[ \t]+Debtor)[ \t]*[:\-][ \t]*([^\n\r,]{3,90}?)(?=[ \t]{2,}|\n|$)/i,
-      weight: 92,
-      validate: isPlausiblePersonName,
-    },
-  ]));
-  setField('defendantHomeAddress', pickBest(pages, [
-    { re: /(?:Defendant|Judgment[ \t]+Debtor)[\s\S]{0,220}?(?:Home[ \t]+Address|Residing[ \t]+at|Residential[ \t]+Address)[ \t]*[:\-][ \t]*([^\n\r]{6,180})/i, weight: 85, confidence: 'check' },
-  ]));
-  setField('defendantOfficeAddress', pickBest(pages, [
-    { re: /(?:Office[ \t]+Address|Working[ \t]+at|Employed[ \t]+at)[ \t]*[:\-][ \t]*([^\n\r]{6,180})/i, weight: 85, confidence: 'check' },
-  ]));
-
+  // 3 & 4. Plaintiff, POA & Defendant (Cause Title across all pages prioritized first)
   const causeParties = parseCauseTitleParties(pages);
   setField('plaintiffName', causeParties.plaintiffName);
   setField('plaintiffAddress', causeParties.plaintiffAddress);
   setField('plaintiffOccupation', causeParties.plaintiffOccupation);
+  setField('constitutedAttorney', causeParties.constitutedAttorney);
   setField('defendantName', causeParties.defendantName);
   setField('defendantHomeAddress', causeParties.defendantHomeAddress);
   setField('defendantOfficeAddress', causeParties.defendantOfficeAddress);
   setField('defendantOccupation', causeParties.defendantOccupation);
 
-  // 5. Advocate (strict same-line colon/dash OR prefix "Mr. X, Advocate for the Plaintiff")
+  const isNonAdvParty = (v: string): boolean => isPlausiblePersonName(v) && !/^(?:Adv\.?|Advocate|Ld\.?[ \t]*Adv|Ex-?parte|None\b)/i.test(v.trim());
+  setField('plaintiffName', pickBest(pages, [{ re: /(?:^|\n)[ \t]*Plaintiff(?:[ \t]*Name)?[ \t]*[:\-][ \t]*([^\n\r,]{3,90}?)(?=[ \t]{2,}|\n|$)/i, weight: 88, validate: isNonAdvParty }]));
+  setField('defendantName', pickBest(pages, [{ re: /(?:^|\n)[ \t]*(?:Defendant(?:[ \t]*Name)?|Judgment[ \t]+Debtor)[ \t]*[:\-][ \t]*([^\n\r,]{3,90}?)(?=[ \t]{2,}|\n|$)/i, weight: 88, validate: isNonAdvParty }]));
+  setField('defendantHomeAddress', pickBest(pages, [{ re: /Defendant[\s\S]{0,180}?(?:having\s+(?:his|her|their)\s+residence\s+(?:address\s+)?at|residence\s+address\s+at|Home[ \t]+Address|Residing[ \t]+at)\s*[:,-]?\s*([\s\S]{6,260}?)(?=\s*(?:[.,;]?\s*and\s+also\s+having|\boffice\s+address|\.{2,}\s*Defendant|\n\s*\n|$))/i, weight: 86, confidence: 'check' }]));
+  if (fields['defendantHomeAddress']) fields['defendantHomeAddress'].value = cleanCapturedAddress(fields['defendantHomeAddress'].value);
+  setField('defendantOfficeAddress', pickBest(pages, [{ re: /(?:(?:and\s+also\s+)?having\s+(?:his|her|their)\s+office\s+(?:address\s+)?at|office\s+address\s+at|Office[ \t]+Address|Working[ \t]+at|Employed[ \t]+at)\s*[:,-]?\s*([\s\S]{6,260}?)(?=\s*(?:\(?\s*Id\.?\s*No\.?|\.{2,}\s*Defendant|\n[ \t]*Defendant\.?|\n\s*\n|$))/i, weight: 86, confidence: 'check' }]));
+  if (fields['defendantOfficeAddress']) fields['defendantOfficeAddress'].value = cleanCapturedAddress(fields['defendantOfficeAddress'].value);
+
+  setField('moneyLendingLicense', pickBest(pages, [{ re: /(?:License|Licence)[ \t]*No\.?[ \t]*[:.-]?[ \t]*([A-Z]{2,5}[ \t]*-?[ \t]*\d{2,8})/i, weight: 95 }]));
+  setField('defendantEmployeeId', pickBest(pages, [{ re: /\(?\s*Id\.?[ \t]*No\.?[ \t]*[:.-]?[ \t]*([A-Z0-9/-]{5,20})\s*\)?/i, weight: 88, confidence: 'check' }]));
+
+  // 5. Advocate
   setField('advocateName', pickBest(pages, [
-    {
-      re: /(?:Advocate[ \t]+for[ \t]+(?:the[ \t]+)?Plaintiff|Ld\.?[ \t]*Adv\.?[ \t]+for[ \t]+(?:the[ \t]+)?Plaintiff|For[ \t]+(?:the[ \t]+)?Plaintiff)[ \t]*[:\-][ \t]*([^\n\r]{3,75}?)(?=[ \t]{2,}|Mobile|Phone|\n|$)/i,
-      weight: 95,
-      validate: isPlausiblePersonName,
-    },
-    {
-      re: /(?:Mr\.?|Ms\.?|Mrs\.?|Shri\.?|Smt\.?|Adv\.?)[ \t]+([A-Z][A-Za-z. \t]{2,55}),?[ \t]+(?:i\/b[ \t]+[A-Za-z. \t&]{2,40},?[ \t]+)?(?:learned[ \t]+counsel|Ld\.?[ \t]*Advocate|Advocate)[ \t]+(?:appearing[ \t]+)?for[ \t]+(?:the[ \t]+)?Plaintiff/i,
-      weight: 94,
-      validate: isPlausiblePersonName,
-    },
-    {
-      re: /(?:^|\n)[ \t]*(?:Advocate(?:[ \t]*Name)?|Ld\.?[ \t]+Adv\.?)[ \t]*[:\-][ \t]*([^\n\r]{3,75}?)(?=[ \t]{2,}|Mobile|Phone|\n|$)/i,
-      weight: 78,
-      validate: isPlausiblePersonName,
-    },
+    { re: /(?:^|\n)[ \t]*(?:For[ \t]+(?:the[ \t]+)?)?Plaintiff[ \t]*\n?[ \t]*[:\-][ \t]*((?:Adv\.?|Advocate|Ld\.?[ \t]*Adv\.?)[ \t]+[A-Z][A-Za-z. \t]{2,55})(?=[ \t]{2,}|\n|$)/i, weight: 98, validate: isPlausiblePersonName },
+    { re: /(?:Mr\.?|Ms\.?|Mrs\.?|Shri\.?|Smt\.?|Adv\.?)[ \t]+([A-Z][A-Za-z. \t]{2,55}),?[ \t]*\n?[ \t]*(?:i\/b[ \t]+[A-Za-z. \t&]{2,40},?[ \t]+)?(?:learned[ \t]+counsel|Ld\.?[ \t]*Advocate|Advocate)[ \t]+(?:appearing[ \t]+)?for[ \t]+(?:the[ \t]+)?Plaintiff/i, weight: 96, validate: isPlausiblePersonName },
+    { re: /(?:Advocate[ \t]+for[ \t]+(?:the[ \t]+)?Plaintiff|Ld\.?[ \t]*Adv\.?[ \t]+for[ \t]+(?:the[ \t]+)?Plaintiff)[ \t]*[:\-][ \t]*([^\n\r]{3,75}?)(?=[ \t]{2,}|Mobile|Phone|\n|$)/i, weight: 94, validate: isPlausiblePersonName },
+    { re: /(?:^|\n)[ \t]*(?:Advocate(?:[ \t]*Name)?|Ld\.?[ \t]+Adv\.?)[ \t]*[:\-][ \t]*([^\n\r]{3,75}?)(?=[ \t]{2,}|Mobile|Phone|\n|$)/i, weight: 78, validate: isPlausiblePersonName },
   ]));
-  setField('advocateContact', pickBest(pages, [
-    { re: /Advocate[\s\S]{0,140}?(?:Mob(?:ile)?|Phone|Contact)[ \t]*[:\-]?[ \t]*([+\d \t-]{10,16})/i, weight: 85, confidence: 'check' },
-  ]));
+  setField('advocateContact', pickBest(pages, [{ re: /Advocate[\s\S]{0,220}?(?:Mob(?:ile)?\.?[ \t]*No\.?|Phone|Contact)[ \t]*[:.-]*[ \t]*([+\d \t/-]{10,24})/i, weight: 88, confidence: 'check' }]));
 
   // 6. Loan (Body narration only)
   setField('loanDate', pickBest(bodyPages, [
@@ -760,6 +760,12 @@ export async function buildPdfImportDraft(params: {
     { re: new RegExp(String.raw`(?:Claim[ \t]+Calculation[ \t]+Date|Calculated[ \t]+up[ \t]*to|Interest[ \t]+till)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 85, confidence: 'check' },
   ]));
 
+  setField('courtFeePaid', pickBest(pages, [
+    { re: /Court[ \t]+Fees?[ \t]+Stamps?[\s|:-]{1,20}(?:Rs\.?|₹)?[ \t]*([\d,]+(?:\.\d{1,2})?)/i, weight: 96 },
+    { re: /(?:paid[ \t]+(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)[ \t]*(?:\/-)?[ \t]*court[ \t]+fee)/i, weight: 92 },
+  ]));
+  setField('courtFeeGrn', pickBest(pages, [{ re: /\b(MH\d{14,18}[A-Z0-9]?)\b/, weight: 94 }]));
+
   // 8 & 9. Judgment & Decree (PRIORITIZE Operative : O R D E R : block)
   if (operativeOrder) {
     setField('judgmentResult', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
@@ -767,19 +773,23 @@ export async function buildPdfImportDraft(params: {
       /\b((?:Ex-?parte[ \t]+)?(?:Partly[ \t]+)?Decreed(?:[ \t]+with[ \t]+costs)?|Dismissed)\b/i,
     ]));
     setField('awardedAmount', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      /(?:do[ \t]+pay[ \t]+to[ \t]+the[ \t]+plaintiff|directed[ \t]+to[ \t]+pay|awarded[ \t]+amount|decreetal[ \t]+amount|sum[ \t]+of)[^\n\r]{0,30}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i,
+      /(?:entitled[ \t]+to[ \t]+recover|do[ \t]+pay[ \t]+to[ \t]+the[ \t]+plaintiff|directed[ \t]+to[ \t]+pay|awarded[ \t]+amount|decreetal[ \t]+amount|sum[ \t]+of)[^\n\r]{0,30}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i,
     ]));
     setField('decreePrincipal', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      /(?:on[ \t]+(?:the[ \t]+)?principal[ \t]+(?:sum|amount)(?:[ \t]+of)?|decree[ \t]+principal|principal[ \t]+sum[ \t]+adjudged)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i,
+      /(?:on[ \t]+(?:the[ \t]+)?principal[ \t]+(?:sum|amount)(?:[ \t]+of)?|decree[ \t]+principal|principal[ \t]+sum[ \t]+adjudged|entitled[ \t]+to[ \t]+recover)[^\n\r]{0,25}?(?:Rs\.?|₹|INR)[ \t]*([\d,]+(?:\.\d{1,2})?)/i,
     ]));
     const orderRate = findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      new RegExp(String.raw`(?:with|carry|carrying)[ \t]+${RATE_TOKEN_RE}[ \t]+interest`, 'i'),
       new RegExp(String.raw`(?:future[ \t]+interest|court[ \t]+interest|interest[ \t]+(?:@|at[ \t]+the[ \t]+rate[ \t]+of))[^\n\r]{0,25}?${RATE_TOKEN_RE}`, 'i'),
     ]);
+    setField('courtInterestStartDate', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
+      new RegExp(String.raw`interest[^\n\r]{0,35}?from[ \t]+(${DATE_TOKEN_RE})`, 'i'),
+    ]));
     if (orderRate) {
       setField('courtInterestRate', { ...orderRate, value: normalizeRateDisplay(`${orderRate.value}%`) });
     }
     setField('judgmentDate', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
-      new RegExp(String.raw`(?:Dated[ \t]+this|Pronounced[ \t]+(?:in[ \t]+open[ \t]+court[ \t]+)?on|Date[ \t]+of[ \t]+pronouncement[ \t]+of[ \t]+Judgment|Date[ \t]+of[ \t]+Judgment|Judgment[ \t]*Date|Dictated[ \t]+on|Signed[ \t]+on|Date)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'),
+      new RegExp(String.raw`(?:Dated[ \t]+this|Dated|Pronounced[ \t]+(?:in[ \t]+open[ \t]+court[ \t]+)?on|Date[ \t]+of[ \t]+pronouncement[ \t]+of[ \t]+Judgment|Date[ \t]+of[ \t]+Judgment|Judgment[ \t]*Date|Dictated[ \t]+on|Signed[ \t]+on|Date)[\s:|-]{1,12}(${DATE_TOKEN_RE})`, 'i'),
     ]));
     setField('paymentPeriod', findInText(operativeOrder.text, operativeOrder.pageNumber, operativeOrder.usedOcr, [
       /(?:within[ \t]+(?:a[ \t]+period[ \t]+of[ \t]+)?|payment[ \t]+period[ \t]*[:\-][ \t]*)(\d{1,3}[ \t]*(?:days?|months?|weeks?)|(?:one|two|three|six|eight)[ \t]+(?:days?|weeks?|months?))/i,
@@ -791,7 +801,7 @@ export async function buildPdfImportDraft(params: {
 
   // Fallback Judgment/Decree search
   setField('judgmentDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:PRONOUNCED[ \t]+ON|Date[ \t]+of[ \t]+pronouncement[ \t]+of[ \t]+Judgment|Judgment[ \t]*Date|Date[ \t]+of[ \t]+Judgment|Date[ \t]+of[ \t]+Decision|Decided[ \t]+on|Delivered[ \t]+on|Dated[ \t]+this)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
+    { re: new RegExp(String.raw`(?:Suit[ \t]+Decided[ \t]+on|PRONOUNCED[ \t]+ON|Date[ \t]+of[ \t]+Pronouncement[ \t]+of[ \t]+Judgment|Judgment[ \t]*Date|Date[ \t]+of[ \t]+Judgment|Date[ \t]+of[ \t]+Decision|Decided[ \t]+on|Delivered[ \t]+on|Dated[ \t]+this)[\s:|-]{1,14}(${DATE_TOKEN_RE})`, 'i'), weight: 95 },
     { re: new RegExp(String.raw`(?:CORAM[\s\S]{0,160}?DATE)[ \t]*[:.-][ \t]*(${DATE_TOKEN_RE})`, 'i'), weight: 90 },
   ]));
   setField('judgmentResult', pickBest(pages, [
@@ -840,7 +850,7 @@ export async function buildPdfImportDraft(params: {
 
   // 12. Legal Notice
   setField('noticeDate', pickBest(pages, [
-    { re: new RegExp(String.raw`(?:Legal[ \t]+Notice[ \t]+dated|Demand[ \t]+Notice[ \t]+dated|Advocate'?s?[ \t]+Notice[ \t]+dated|Notice[ \t]+Date)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 90, confidence: 'check' },
+    { re: new RegExp(String.raw`(?:notice[ \t]+of[ \t]+demand[ \t]+dated|Legal[ \t]+Notice[ \t]+dated|Demand[ \t]+Notice[ \t]+dated|Advocate'?s?[ \t]+Notice[ \t]+dated|issued[ \t]+notice[ \t]+on|Notice[ \t]+dated|Notice[ \t]+Date)[ \t]*[:\-]?[ \t]+(${DATE_TOKEN_RE})`, 'i'), weight: 90, confidence: 'check' },
   ]));
   setField('noticeServiceInfo', pickBest(pages, [
     { re: /(?:Notice[ \t]+Service|RPAD|Registered[ \t]+Post|Affidavit[ \t]+of[ \t]+Service|Served[ \t]+on)[ \t]*[:\-]?[ \t]+([^\n\r]{4,90})/i, weight: 80, confidence: 'check' },
@@ -863,7 +873,7 @@ export async function buildPdfImportDraft(params: {
   }
 
   // Normalize & validate extracted dates via Rust WASM calendar
-  const dateKeys = ['filingDate', 'registrationDate', 'loanDate', 'claimCalculationDate', 'judgmentDate', 'decreeDate', 'noticeDate'];
+  const dateKeys = ['filingDate', 'registrationDate', 'loanDate', 'claimCalculationDate', 'judgmentDate', 'decreeDate', 'courtInterestStartDate', 'noticeDate'];
   for (const k of dateKeys) {
     const f = fields[k];
     if (!f) continue;
@@ -891,7 +901,7 @@ export async function buildPdfImportDraft(params: {
   checkOrder('filingDate', 'judgmentDate', 'Filing date is after Judgment date');
 
   // Amount bounds validation
-  const amountKeys = ['originalPrincipal', 'claimedAmount', 'awardedAmount', 'decreePrincipal', 'courtCosts'];
+  const amountKeys = ['originalPrincipal', 'claimedAmount', 'awardedAmount', 'decreePrincipal', 'courtCosts', 'courtFeePaid'];
   for (const k of amountKeys) {
     const f = fields[k];
     if (!f) continue;

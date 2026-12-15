@@ -63,6 +63,9 @@ export type DocumentCategory =
   | 'Withdrawal Voucher'
   | 'Expense Receipt'
   | 'Court Order'
+  | 'Settlement / Consent Terms'
+  | 'Court Fee Challan'
+  | 'Written Statement / Leave to Defend'
   | 'Other Documents';
 
 export interface PartyRecord {
@@ -102,6 +105,18 @@ export interface LegalCase {
   defendants: PartyRecord[];
   primaryDefendantName: string;
   linkedBorrowerId?: string;
+  loanDate?: string;
+  constitutedAttorneyName?: string;
+  moneyLendingLicenseNo?: string;
+  defendantEmployeeId?: string;
+  courtFeePaidPaise?: number;
+  courtFeeGrn?: string;
+  order37Stage?: Order37Stage;
+  writtenStatementStatus?: WrittenStatementStatus;
+  writtenStatementDate?: string;
+  writtenStatementNotes?: string;
+  decreePaymentPeriod?: string;
+  settlement?: SettlementRecord;
   // Financial anchors in exact paise (integer)
   originalLoanDate?: string;
   originalPrincipalPaise: number;
@@ -292,4 +307,30 @@ export interface PdfImportDraft {
   }>;
   warnings: string[];
   createdAt: number;
+}
+
+export type Order37Stage = 'Plaint Filed' | 'Summons Issued' | 'Appearance Entered (10d)' | 'Summons for Judgment' | 'Leave to Defend / WS' | 'Ex-Parte / Evidence' | 'Decreed' | 'Execution / Darkhast' | 'Settled / Closed';
+export type WrittenStatementStatus = 'Not Filed' | 'Appearance Entered' | 'Leave to Defend Applied' | 'Conditional Leave' | 'Unconditional Leave' | 'Written Statement Filed' | 'Ex-Parte';
+export type SettlementMode = 'Lok Adalat (Sec 21 LSA)' | 'Mediation (Sec 89 CPC)' | 'Court Consent Terms (O23 R3)' | 'Out-of-Court Compromise / OTS';
+export type CourtFeeRefundStatus = 'Not Applicable' | 'Eligible - Not Applied' | 'Applied' | 'Certificate Issued' | 'Refund Credited';
+
+export interface SettlementRecord {
+  settlementDate: string;
+  mode: SettlementMode;
+  preEvidenceStage: boolean;
+  baselineClaimPaise: number;
+  settledAmountPaise: number;
+  waiverAmountPaise: number;
+  paymentPlan: 'Lump Sum' | 'Installments';
+  installmentCount: number;
+  installmentDueDates?: string;
+  defaultRevivalClause: boolean;
+  amountReceivedPaise: number;
+  status: 'Active' | 'Completed' | 'Defaulted';
+  courtFeeRefundEligiblePaise: number;
+  courtFeeRefundStatus: CourtFeeRefundStatus;
+  courtFeeRefundReceivedPaise: number;
+  consentTermsDocId?: string;
+  notes?: string;
+  updatedAt: number;
 }

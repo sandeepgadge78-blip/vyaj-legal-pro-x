@@ -394,3 +394,32 @@ export function validateCaseFinancialInput(amountPaise: number, rateBps: number)
 export function computeAdvisoryAttachableSalaryPaise(netSalaryPaise: number): number {
   return cpc60AttachableSalary(netSalaryPaise);
 }
+
+export function calculateMaharashtraCourtFeeRefund(params: {
+  courtFeePaidPaise: number;
+  mode: 'Lok Adalat (Sec 21 LSA)' | 'Mediation (Sec 89 CPC)' | 'Court Consent Terms (O23 R3)' | 'Out-of-Court Compromise / OTS';
+  preEvidenceStage: boolean;
+}): { refundPaise: number; refundPct: number; legalBasis: string } {
+  const paid = Math.max(0, Math.round(params.courtFeePaidPaise));
+  if (paid === 0) return { refundPaise: 0, refundPct: 0, legalBasis: 'Court fee amount not recorded yet.' };
+  if (params.mode === 'Lok Adalat (Sec 21 LSA)' || params.mode === 'Mediation (Sec 89 CPC)') {
+    return { refundPaise: paid, refundPct: 100, legalBasis: '100% Refund — Sec 21 LSA Act / Sec 89 CPC' };
+  }
+  if (params.preEvidenceStage) {
+    return { refundPaise: Math.round(paid / 2), refundPct: 50, legalBasis: '50% Refund — Sec 43(1) Maharashtra Court Fees Act, 1959' };
+  }
+  return { refundPaise: 0, refundPct: 0, legalBasis: 'Post-evidence / post-decree — subject to Court order' };
+}
+
+export function calculateSettlementMetrics(params: {
+  baselineClaimPaise: number;
+  settledAmountPaise: number;
+  amountReceivedPaise: number;
+}): { waiverPaise: number; waiverPct: number; balancePaise: number } {
+  const baseline = Math.max(0, Math.round(params.baselineClaimPaise));
+  const settled = Math.max(0, Math.round(params.settledAmountPaise));
+  const received = Math.max(0, Math.round(params.amountReceivedPaise));
+  const waiverPaise = Math.max(0, baseline - settled);
+  const waiverPct = baseline > 0 ? Math.round((waiverPaise / baseline) * 1000) / 10 : 0;
+  return { waiverPaise, waiverPct, balancePaise: Math.max(0, settled - received) };
+}

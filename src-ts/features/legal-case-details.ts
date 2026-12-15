@@ -1,5 +1,7 @@
 import {
   buildCaseFinancialSummary,
+  calculateMaharashtraCourtFeeRefund,
+  calculateSettlementMetrics,
   calculateCourtInterestSchedule,
   computeAdvisoryAttachableSalaryPaise,
   computeRecoveryAllocation,
@@ -7,7 +9,7 @@ import {
 } from '../core/legal-case-engine.js';
 import type { LegalCaseBundle, LegalCaseRepository } from '../data/legal-case-repo.js';
 import { openVaultDocumentAction, storeEncryptedVaultFile } from '../data/vault-service.js';
-import type { CaseCategory, DocumentCategory, ExpenseCategory, RecoverySource } from '../types/legal.js';
+import type { CaseCategory, CourtFeeRefundStatus, DocumentCategory, ExpenseCategory, Order37Stage, RecoverySource, SettlementMode, WrittenStatementStatus } from '../types/legal.js';
 import { clearNode, el, makeId, rupeesInputToPaise, showToast, todayIso } from '../ui/dom-utils.js';
 import { openSmartPdfImportModal } from './legal-pdf-import.js';
 
@@ -15,7 +17,7 @@ export type CaseTabKey =
   | 'details' | 'vachan' | 'form10' | 'plaint' | 'id_job' | 'salary'
   | 'advocate' | 'summons' | 'judgment' | 'decree' | 'darkhast' | 'show_cause'
   | 'garnishee' | 'interest' | 'recovery' | 'court_balance' | 'expenses'
-  | 'hearings' | 'print_pdf' | 'link_borrower' | 'settings';
+  | 'hearings' | 'settlement' | 'print_pdf' | 'link_borrower' | 'settings';
 
 const CASE_BUTTONS_21: Array<[CaseTabKey, string]> = [
   ['details', 'Case Details'],
@@ -36,6 +38,7 @@ const CASE_BUTTONS_21: Array<[CaseTabKey, string]> = [
   ['court_balance', 'Court Balance'],
   ['expenses', 'Expenses'],
   ['hearings', 'Hearings'],
+  ['settlement', 'Settlement / OTS'],
   ['print_pdf', 'Print & PDF'],
   ['link_borrower', 'Link Borrower'],
   ['settings', 'Case Settings'],
@@ -134,6 +137,30 @@ export function renderCaseWorkspace(params: {
           el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' },
             el('span', { className: 'badge badge-primary' }, c.category),
             c.stayActive ? el('span', { className: 'badge badge-danger' }, 'STAY ACTIVE') : null,
+            c.settlement ? el('span', { className: 'badge badge-success' }, `SETTLED ${formatRupeesFromPaise(c.settlement.settledAmountPaise)}`) : null,
+            c.cnr && c.cnr !== 'Not verified' ? el('button', {
+              className: 'btn btn-sm',
+              onClick: () => {
+                void navigator.clipboard?.writeText(c.cnr).catch(() => {});
+                showToast(`CNR ${c.cnr} copied — opening eCourts`);
+                window.open('https://services.ecourts.gov.in/ecourtindia_v6/', '_blank', 'noopener,noreferrer');
+              },
+            }, 'eCourts CNR') : null,
+            el('button', {
+              className: 'btn btn-sm',
+              onClick: () => {
+                const msg = [
+                  '*VYAJ LEGAL PRO X — Case Brief*',
+                  `Case: ${c.caseNumber} (${c.category}) | CNR: ${c.cnr}`,
+                  `Court: ${c.courtName}${c.courtroom ? ` (CR ${c.courtroom})` : ''}`,
+                  `Defendant: ${c.primaryDefendantName}`,
+                  `Principal: ${formatRupeesFromPaise(summary.originalPrincipalPaise)} | Recoverable: ${formatRupeesFromPaise(summary.totalRecoverablePaise)} | Recovered: ${formatRupeesFromPaise(summary.totalRecoveryPaise)}`,
+                  c.settlement ? `Settlement: ${formatRupeesFromPaise(c.settlement.settledAmountPaise)} (${c.settlement.mode} · ${c.settlement.status})` : '',
+                  c.nextHearingDate ? `Next Hearing: ${c.nextHearingDate}` : '',
+                ].filter(Boolean).join('\n');
+                window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+              },
+            }, 'WhatsApp Brief'),
             el('button', { className: 'btn btn-sm', onClick: onBack }, 'All Cases'),
           ),
         ),
@@ -399,6 +426,37 @@ export function renderCaseWorkspace(params: {
         },
       }, 'Add Party'));
 
+      const stageSel = el('select', {}, ...(['Plaint Filed','Summons Issued','Appearance Entered (10d)','Summons for Judgment','Leave to Defend / WS','Ex-Parte / Evidence','Decreed','Execution / Darkhast','Settled / Closed'] as Order37Stage[]).map((st) => el('option', { value: st, selected: (c.order37Stage ?? 'Plaint Filed') === st }, st)));
+      const wsSel = el('select', {}, ...(['Not Filed','Appearance Entered','Leave to Defend Applied','Conditional Leave','Unconditional Leave','Written Statement Filed','Ex-Parte'] as WrittenStatementStatus[]).map((ws) => el('option', { value: ws, selected: (c.writtenStatementStatus ?? 'Not Filed') === ws }, ws)));
+      const poaIn = el('input', { className: 'input', value: c.constitutedAttorneyName ?? '', placeholder: 'Constituted Attorney (POA)' });
+      const licIn = el('input', { className: 'input', value: c.moneyLendingLicenseNo ?? '', placeholder: 'License No (e.g. RBI-1897)' });
+      const empIdIn = el('input', { className: 'input', value: c.defendantEmployeeId ?? '', placeholder: 'Defendant Employee ID' });
+      const cfPaidIn = el('input', { className: 'input', type: 'number', value: c.courtFeePaidPaise ? String(c.courtFeePaidPaise / 100) : '', placeholder: 'Court Fee Paid (Rs)' });
+      const cfGrnIn = el('input', { className: 'input', value: c.courtFeeGrn ?? '', placeholder: 'MTR-6 GRN No' });
+      const wsNotesIn = el('input', { className: 'input', value: c.writtenStatementNotes ?? '', placeholder: 'WS / Leave to Defend Notes' });
+      panel.appendChild(el('div', { className: 'card-title', style: 'margin-top:14px;font-size:14px;' }, 'Order 37 CPC Stage, Written Statement / Leave to Defend & Court Fee GRN'));
+      panel.appendChild(el('div', { className: 'form-grid' },
+        field('Order 37 Stage', stageSel), field('WS / Leave Status', wsSel), field('Constituted Attorney (POA)', poaIn),
+        field('Money-Lending License', licIn), field('Defendant Emp ID', empIdIn), field('Court Fee Paid (Rs)', cfPaidIn),
+        field('Court Fee GRN', cfGrnIn), field('WS / Leave Notes', wsNotesIn),
+      ));
+      panel.appendChild(el('button', {
+        className: 'btn btn-primary btn-sm',
+        onClick: () => {
+          repo.updateCase(caseId, {
+            order37Stage: stageSel.value as Order37Stage,
+            writtenStatementStatus: wsSel.value as WrittenStatementStatus,
+            writtenStatementNotes: wsNotesIn.value.trim() || undefined,
+            constitutedAttorneyName: poaIn.value.trim() || undefined,
+            moneyLendingLicenseNo: licIn.value.trim() || undefined,
+            defendantEmployeeId: empIdIn.value.trim() || undefined,
+            courtFeePaidPaise: cfPaidIn.value ? rupeesInputToPaise(cfPaidIn.value) : undefined,
+            courtFeeGrn: cfGrnIn.value.trim() || undefined,
+          });
+          showToast('Order 37 stage, POA, License & Court Fee saved');
+        },
+      }, 'Save Legal Compliance Details'));
+      renderDocSection(panel, 'Court Fee Challan & Written Statement / Leave to Defend PDFs', ['Court Fee Challan', 'Written Statement / Leave to Defend'], bundle, { isSubSection: true, showSmartReimport: false });
       const allParties = [...c.plaintiffs, ...c.defendants];
       panel.appendChild(el('div', { className: 'table-wrap' },
         el('table', {},
@@ -587,8 +645,9 @@ export function renderCaseWorkspace(params: {
       const jDate = el('input', { className: 'input', type: 'date', value: c.judgmentDate ?? '' });
       const jPrin = el('input', { className: 'input', type: 'number', value: String((c.decreePrincipalPaise ?? c.originalPrincipalPaise) / 100) });
       const jRate = el('input', { className: 'input', type: 'number', step: '0.25', value: String((c.courtInterestBps ?? 900) / 100) });
+      const jIntStart = el('input', { className: 'input', type: 'date', value: c.courtInterestStartDate ?? c.judgmentDate ?? '' });
       const jCosts = el('input', { className: 'input', type: 'number', value: String((c.courtAwardedCostsPaise ?? 0) / 100) });
-      panel.appendChild(el('div', { className: 'form-grid' }, field('Judgment Date', jDate), field('Court-Awarded Principal (Rs)', jPrin), field('Court-Approved Rate (%)', jRate), field('Awarded Costs (Rs)', jCosts)));
+      panel.appendChild(el('div', { className: 'form-grid' }, field('Judgment Date', jDate), field('Court-Awarded Principal (Rs)', jPrin), field('Court-Approved Rate (%)', jRate), field('Court Interest Start Date', jIntStart), field('Awarded Costs (Rs)', jCosts)));
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
         onClick: () => {
@@ -596,7 +655,7 @@ export function renderCaseWorkspace(params: {
             judgmentDate: jDate.value || undefined,
             decreePrincipalPaise: rupeesInputToPaise(jPrin.value),
             courtInterestBps: Math.round(Number(jRate.value || '0') * 100),
-            courtInterestStartDate: c.courtInterestStartDate ?? (jDate.value || undefined),
+            courtInterestStartDate: jIntStart.value || c.courtInterestStartDate || (jDate.value || undefined),
             courtAwardedCostsPaise: rupeesInputToPaise(jCosts.value),
             category: 'Decreed',
           });
@@ -1013,6 +1072,96 @@ export function renderCaseWorkspace(params: {
         ),
       ));
       renderDocSection(panel, 'Hearing Court Order PDFs', ['Court Order'], bundle, { isSubSection: true, showSmartReimport: false });
+      return;
+    }
+
+    if (tab === 'settlement') {
+      panel.appendChild(panelHeader('22. Settlement / Compromise (Order 23 Rule 3 & Lok Adalat)', 'Settled amount, waiver, installments, default-revival & Maharashtra Court Fee Refund (Sec 43 MCFA)'));
+      const ex = c.settlement;
+      const baseDef = ex?.baselineClaimPaise ?? (summary.totalRecoverablePaise ?? c.claimAmountPaise ?? c.originalPrincipalPaise);
+      const sDate = el('input', { className: 'input', type: 'date', value: ex?.settlementDate ?? todayIso() });
+      const sMode = el('select', {}, ...(['Lok Adalat (Sec 21 LSA)','Mediation (Sec 89 CPC)','Court Consent Terms (O23 R3)','Out-of-Court Compromise / OTS'] as SettlementMode[]).map((m) => el('option', { value: m, selected: (ex?.mode ?? 'Lok Adalat (Sec 21 LSA)') === m }, m)));
+      const sPreEv = el('select', {}, el('option', { value: 'yes', selected: ex?.preEvidenceStage ?? true }, 'Yes — Before Evidence'), el('option', { value: 'no', selected: ex ? !ex.preEvidenceStage : false }, 'No — After Evidence / Post-Decree'));
+      const sBase = el('input', { className: 'input', type: 'number', value: String(Math.round(baseDef / 100)) });
+      const sAmt = el('input', { className: 'input', type: 'number', value: ex ? String(Math.round(ex.settledAmountPaise / 100)) : '', placeholder: 'Final Settled Amount (Rs)' });
+      const sRec = el('input', { className: 'input', type: 'number', value: String(Math.round((ex?.amountReceivedPaise ?? 0) / 100)) });
+      const sPlan = el('select', {}, el('option', { value: 'Lump Sum', selected: (ex?.paymentPlan ?? 'Lump Sum') === 'Lump Sum' }, 'Lump Sum'), el('option', { value: 'Installments', selected: ex?.paymentPlan === 'Installments' }, 'Installments'));
+      const sInstCnt = el('input', { className: 'input', type: 'number', value: String(ex?.installmentCount ?? 1) });
+      const sDueDates = el('input', { className: 'input', value: ex?.installmentDueDates ?? '', placeholder: 'e.g. 15 Jan, 15 Feb' });
+      const sRevive = el('select', {}, el('option', { value: 'yes', selected: ex?.defaultRevivalClause ?? true }, 'Yes — Full Decree Revives on Default'), el('option', { value: 'no', selected: ex ? !ex.defaultRevivalClause : false }, 'No Revival Clause'));
+      const sStatus = el('select', {}, ...(['Active','Completed','Defaulted'] as const).map((st) => el('option', { value: st, selected: (ex?.status ?? 'Active') === st }, st)));
+      const cfPaid = el('input', { className: 'input', type: 'number', value: c.courtFeePaidPaise ? String(Math.round(c.courtFeePaidPaise / 100)) : '0' });
+      const cfRefundSt = el('select', {}, ...(['Not Applicable','Eligible - Not Applied','Applied','Certificate Issued','Refund Credited'] as CourtFeeRefundStatus[]).map((st) => el('option', { value: st, selected: (ex?.courtFeeRefundStatus ?? 'Eligible - Not Applied') === st }, st)));
+      const cfRefundRec = el('input', { className: 'input', type: 'number', value: String(Math.round((ex?.courtFeeRefundReceivedPaise ?? 0) / 100)) });
+      const sNotes = el('input', { className: 'input', value: ex?.notes ?? '', placeholder: 'Consent Terms / Award / Cheque notes' });
+      const sFile = el('input', { className: 'input', type: 'file', accept: '.pdf,image/*' });
+      const livePrev = el('div', { className: 'alert alert-info' });
+      const refreshPrev = (): void => {
+        const m = calculateSettlementMetrics({ baselineClaimPaise: rupeesInputToPaise(sBase.value), settledAmountPaise: rupeesInputToPaise(sAmt.value), amountReceivedPaise: rupeesInputToPaise(sRec.value) });
+        const rf = calculateMaharashtraCourtFeeRefund({ courtFeePaidPaise: rupeesInputToPaise(cfPaid.value), mode: sMode.value as SettlementMode, preEvidenceStage: sPreEv.value === 'yes' });
+        livePrev.textContent = `Waiver: ${formatRupeesFromPaise(m.waiverPaise)} (${m.waiverPct}%) | Balance: ${formatRupeesFromPaise(m.balancePaise)} | Court Fee Refund: ${formatRupeesFromPaise(rf.refundPaise)} (${rf.refundPct}% — ${rf.legalBasis})`;
+      };
+      [sBase, sAmt, sRec, cfPaid, sMode, sPreEv].forEach((x) => { x.addEventListener('input', refreshPrev); x.addEventListener('change', refreshPrev); });
+      refreshPrev();
+      panel.appendChild(livePrev);
+      panel.appendChild(el('div', { className: 'form-grid' },
+        field('Settlement Date', sDate), field('Settlement Mode', sMode), field('Stage (Sec 43 MCFA)', sPreEv),
+        field('Baseline Claim (Rs)', sBase), field('Agreed Settled Amt (Rs)', sAmt), field('Received Amt (Rs)', sRec),
+        field('Payment Plan', sPlan), field('Installments', sInstCnt), field('Installment Due Dates', sDueDates),
+        field('Default Revival Clause', sRevive), field('Status', sStatus), field('Court Fee Paid (Rs)', cfPaid),
+        field('Refund Status', cfRefundSt), field('Refund Received (Rs)', cfRefundRec), field('Notes', sNotes),
+        field('Consent Terms / Award PDF', sFile),
+      ));
+      panel.appendChild(el('div', { className: 'row-actions' },
+        el('button', {
+          className: 'btn btn-primary btn-sm',
+          onClick: async () => {
+            const settledPaise = rupeesInputToPaise(sAmt.value);
+            if (settledPaise <= 0) { showToast('Enter final Settled Amount (Rs)'); return; }
+            try {
+              const docId = await uploadInlineFileToVault(sFile.files?.[0], 'Settlement / Consent Terms', bundle, sDate.value);
+              const basePaise = rupeesInputToPaise(sBase.value);
+              const recPaise = rupeesInputToPaise(sRec.value);
+              const cfPaise = rupeesInputToPaise(cfPaid.value);
+              const m = calculateSettlementMetrics({ baselineClaimPaise: basePaise, settledAmountPaise: settledPaise, amountReceivedPaise: recPaise });
+              const rf = calculateMaharashtraCourtFeeRefund({ courtFeePaidPaise: cfPaise, mode: sMode.value as SettlementMode, preEvidenceStage: sPreEv.value === 'yes' });
+              const st = sStatus.value as 'Active' | 'Completed' | 'Defaulted';
+              repo.updateCase(caseId, {
+                courtFeePaidPaise: cfPaise || c.courtFeePaidPaise,
+                category: st === 'Completed' ? 'Closed' : c.category,
+                order37Stage: st === 'Completed' ? 'Settled / Closed' : c.order37Stage,
+                settlement: {
+                  settlementDate: sDate.value, mode: sMode.value as SettlementMode, preEvidenceStage: sPreEv.value === 'yes',
+                  baselineClaimPaise: basePaise, settledAmountPaise: settledPaise, waiverAmountPaise: m.waiverPaise,
+                  paymentPlan: sPlan.value as 'Lump Sum' | 'Installments', installmentCount: Math.max(1, Number(sInstCnt.value || '1')),
+                  installmentDueDates: sDueDates.value.trim() || undefined, defaultRevivalClause: sRevive.value === 'yes',
+                  amountReceivedPaise: recPaise, status: st, courtFeeRefundEligiblePaise: rf.refundPaise,
+                  courtFeeRefundStatus: cfRefundSt.value as CourtFeeRefundStatus, courtFeeRefundReceivedPaise: rupeesInputToPaise(cfRefundRec.value),
+                  consentTermsDocId: docId ?? ex?.consentTermsDocId, notes: sNotes.value.trim() || undefined, updatedAt: Date.now(),
+                },
+              });
+              showToast(`Settlement saved (${formatRupeesFromPaise(settledPaise)} · Waiver ${m.waiverPct}%)`);
+            } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+          },
+        }, 'Save Settlement & Fee Refund'),
+        el('button', {
+          className: 'btn btn-success btn-sm',
+          onClick: () => {
+            const payPaise = rupeesInputToPaise(sRec.value);
+            if (payPaise <= 0) { showToast('Enter Received Amt > 0 first'); return; }
+            const alloc = computeRecoveryAllocation(payPaise, c.courtAwardedCostsPaise ?? 0, summary.pendingCourtInterestPaise ?? 0, c.decreePrincipalPaise ?? c.originalPrincipalPaise);
+            repo.addRecovery(caseId, {
+              id: makeId('rec'), caseId, clientTxId: makeId('tx-settle'), date: sDate.value, month: sDate.value.slice(0, 7),
+              amountPaise: payPaise, source: 'Direct Payment', referenceNumber: `Settlement (${sMode.value})`, depositedInCourt: false,
+              allocatedCostsPaise: alloc.allocatedCostsPaise, allocatedInterestPaise: alloc.allocatedInterestPaise,
+              allocatedPrincipalPaise: alloc.allocatedPrincipalPaise, notes: sNotes.value.trim() || 'Settlement receipt',
+              isReversal: false, createdAt: Date.now(),
+            }, false);
+            showToast(`Posted ${formatRupeesFromPaise(payPaise)} to Recovery Ledger`);
+          },
+        }, 'Post Payment to Recovery'),
+      ));
+      renderDocSection(panel, 'Consent Terms, Purshis & Lok Adalat Award PDFs', ['Settlement / Consent Terms', 'Court Fee Challan'], bundle, { isSubSection: true, showSmartReimport: false });
       return;
     }
 

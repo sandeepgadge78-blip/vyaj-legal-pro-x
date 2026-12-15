@@ -45,6 +45,14 @@ interface PdfJsLike {
   };
 }
 
+export function selectSmartPageNumbers(numPages: number, scanAllPages: boolean = false): number[] {
+  if (scanAllPages || numPages <= 15) return Array.from({ length: numPages }, (_, i) => i + 1);
+  const set = new Set<number>();
+  for (let p = 1; p <= Math.min(12, numPages); p++) set.add(p);
+  for (let p = Math.max(1, numPages - 2); p <= numPages; p++) set.add(p);
+  return Array.from(set).sort((a, b) => a - b);
+}
+
 export function resolvePdfWorkerUrl(baseHref?: string): string | null {
   const href = baseHref ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.href : '');
   if (!href || !/^https?:/i.test(href)) return null;
@@ -133,11 +141,12 @@ export async function extractPagesRealPdf(
   options: {
     forceOcr?: boolean;
     highContrastRetry?: boolean;
+    scanAllPages?: boolean;
     ocrLangs?: string;
     onProgress?: (stage: string, pct: number) => void;
   } = {},
 ): Promise<PageText[]> {
-  const { forceOcr = false, highContrastRetry = false, ocrLangs = 'eng+mar', onProgress } = options;
+  const { forceOcr = false, highContrastRetry = false, scanAllPages = false, ocrLangs = 'eng', onProgress } = options;
   onProgress?.('Loading PDF engine', 10);
 
   const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as PdfJsLike;
@@ -153,35 +162,37 @@ export async function extractPagesRealPdf(
     disableFontFace: true,
   }).promise;
 
+  const targetPages = selectSmartPageNumbers(pdfDoc.numPages, scanAllPages);
   const pages: PageText[] = [];
-  for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-    onProgress?.(`Reading page ${pageNum}/${pdfDoc.numPages}`, 15 + Math.round((pageNum / pdfDoc.numPages) * 60));
-    const page = await pdfDoc.getPage(pageNum);
-    let pageText = '';
-    let usedOcr = false;
-
-    if (!forceOcr) {
-      const content = await page.getTextContent();
-      pageText = reconstructLines(content.items);
-    }
-
-    if (forceOcr || pageText.length < 25) {
-      const blob = await renderPageToPngBlob(page, highContrastRetry);
-      if (blob) {
-        onProgress?.(`Running ${ocrLangs} OCR on page ${pageNum}`, 30 + Math.round((pageNum / pdfDoc.numPages) * 55));
-        const Tesseract = await import('tesseract.js');
-        const worker = await Tesseract.createWorker(ocrLangs);
-        try {
-          const result = await worker.recognize(blob);
+  let ocrWorker: { recognize(blob: Blob): Promise<{ data: { text: string } }>; terminate(): Promise<unknown> } | null = null;
+  try {
+    for (let idx = 0; idx < targetPages.length; idx++) {
+      const pageNum = targetPages[idx]!;
+      onProgress?.(`Reading page ${pageNum}/${pdfDoc.numPages}`, 15 + Math.round(((idx + 1) / targetPages.length) * 65));
+      const page = await pdfDoc.getPage(pageNum);
+      let pageText = '';
+      let usedOcr = false;
+      if (!forceOcr) {
+        const content = await page.getTextContent();
+        pageText = reconstructLines(content.items);
+      }
+      if (forceOcr || pageText.length < 25) {
+        const blob = await renderPageToPngBlob(page, highContrastRetry);
+        if (blob) {
+          onProgress?.(`Running OCR on page ${pageNum}/${pdfDoc.numPages}`, 25 + Math.round(((idx + 1) / targetPages.length) * 60));
+          if (!ocrWorker) {
+            const Tesseract = await import('tesseract.js');
+            ocrWorker = await Tesseract.createWorker(ocrLangs);
+          }
+          const result = await ocrWorker.recognize(blob);
           pageText = result.data.text.trim();
           usedOcr = true;
-        } finally {
-          await worker.terminate();
         }
       }
+      pages.push({ pageNumber: pageNum, text: pageText, usedOcr });
     }
-
-    pages.push({ pageNumber: pageNum, text: pageText, usedOcr });
+  } finally {
+    if (ocrWorker) await ocrWorker.terminate();
   }
   return pages;
 }
