@@ -43,6 +43,15 @@ const APPEND_ONLY_SUBCOLLECTIONS = [
   'feePayments', 'recoveries', 'courtDeposits', 'withdrawals', 'expenses', 'auditLogs',
 ] as const;
 
+export const DEFAULT_FIREBASE_CONFIG: FirebaseWebConfig = {
+  apiKey: "AIzaSyCeb95wx4Uxbj4WjGXSVmgrn_ejkLKt01w",
+  authDomain: "vyaj-legal-pro-x.firebaseapp.com",
+  projectId: "vyaj-legal-pro-x",
+  storageBucket: "vyaj-legal-pro-x.firebasestorage.app",
+  messagingSenderId: "649750504916",
+  appId: "1:649750504916:web:61b47a10dc83678dbfe241",
+};
+
 export function parseFirebaseWebConfig(raw: string): FirebaseWebConfig {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error('Paste your Firebase Web App config JSON first.');
@@ -72,7 +81,7 @@ export function loadSavedFirebaseConfig(): FirebaseWebConfig | null {
   if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(FB_CONFIG_KEY);
-    if (!raw) return null;
+    if (!raw) return DEFAULT_FIREBASE_CONFIG;
     return parseFirebaseWebConfig(raw);
   } catch {
     return null;
