@@ -11,6 +11,7 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes('pdfjs-dist')) return 'lazy-pdfjs';
           if (id.includes('tesseract.js')) return 'lazy-ocr';
+          if (id.includes('firebase') || id.includes('@firebase')) return 'lazy-firebase';
           return undefined;
         },
       },
