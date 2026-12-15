@@ -8,7 +8,7 @@
     "test:rust": "cargo test --manifest-path crates/legal-engine/Cargo.toml",
     "typecheck": "tsc --noEmit",
     "check:arch": "node scripts/check-architecture.mjs",
-    "test:engine": "rm -rf .build-test && tsc -p tsconfig.test.json && node --test tests/legal-engine-parity.test.mjs tests/pdf-import-and-repo.test.mjs tests/reports-calendar-backup.test.mjs tests/nav-and-pdf-worker.test.mjs tests/vault-and-modules.test.mjs tests/security-and-cloud-sync.test.mjs && rm -rf .build-test",
+    "test:engine": "rm -rf .build-test && tsc -p tsconfig.test.json && node --test tests/legal-engine-parity.test.mjs tests/pdf-import-and-repo.test.mjs tests/reports-calendar-backup.test.mjs tests/nav-and-pdf-worker.test.mjs tests/vault-and-modules.test.mjs tests/security-and-cloud-sync.test.mjs tests/pwa-installability.test.mjs && rm -rf .build-test",
     "verify": "npm run test:rust && npm run typecheck && npm run check:arch && npm run test:engine && npm run build && npm run check:perf",
     "dev": "vite",
     "build": "vite build",

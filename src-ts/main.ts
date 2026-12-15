@@ -27,7 +27,7 @@ async function boot(): Promise<void> {
   void requestPersistentStorage();
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    void navigator.serviceWorker.register('./sw.js').catch(() => {});
+    void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   }
 
   const repo = new LegalCaseRepository();
