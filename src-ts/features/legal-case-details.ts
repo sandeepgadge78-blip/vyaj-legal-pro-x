@@ -12,6 +12,7 @@ import type { LegalCaseBundle, LegalCaseRepository } from '../data/legal-case-re
 import { openVaultDocumentAction, storeEncryptedVaultFile } from '../data/vault-service.js';
 import type { CaseCategory, CourtFeeRefundStatus, DocumentCategory, ExpenseCategory, Order37Stage, RateSegment, RecoverySource, SettlementMode, WrittenStatementStatus } from '../types/legal.js';
 import { clearNode, el, makeId, rupeesInputToPaise, showToast, todayIso } from '../ui/dom-utils.js';
+import { openEcourtsCaseSyncModal } from './legal-ecourts-sync.js';
 import { openSmartPdfImportModal } from './legal-pdf-import.js';
 
 export type CaseTabKey =
@@ -147,6 +148,14 @@ export function renderCaseWorkspace(params: {
                 window.open('https://services.ecourts.gov.in/ecourtindia_v6/', '_blank', 'noopener,noreferrer');
               },
             }, 'eCourts CNR') : null,
+            c.cnr && c.cnr !== 'Not verified' ? el('button', {
+              className: 'btn btn-primary btn-sm',
+              onClick: () => openEcourtsCaseSyncModal({
+                repo,
+                caseId: c.id,
+                onSynced: () => renderAll(),
+              }),
+            }, 'Sync eCourts') : null,
             el('button', {
               className: 'btn btn-sm',
               onClick: () => {
@@ -175,6 +184,16 @@ export function renderCaseWorkspace(params: {
           kv('Pending in Court', courtBalanceLabel),
           kv('Advocate Fee Baki / Expenses', `${formatRupeesFromPaise(summary.advocateFeePendingPaise)} / ${formatRupeesFromPaise(summary.actualExpensesPaise)}`),
         ),
+        c.ecourtsLastSyncedAt || c.ecourtsStage
+          ? el('div', { className: 'alert alert-info', style: 'margin-top:8px;' },
+              [
+                `eCourts Verified Sync: ${c.ecourtsLastSyncedAt ? new Date(c.ecourtsLastSyncedAt).toLocaleString('en-IN') : 'Synced'}`,
+                c.nextHearingDate ? `Next Date: ${c.nextHearingDate}` : '',
+                c.ecourtsStage ? `Stage: ${c.ecourtsStage}` : '',
+                c.ecourtsLastOrderDate ? `Latest Order: ${c.ecourtsLastOrderDate}${c.ecourtsLastOrderSummary ? ` (${c.ecourtsLastOrderSummary.slice(0, 60)})` : ''}` : '',
+              ].filter(Boolean).join(' · '),
+            )
+          : null,
         summary.requiresOrder21Rule22ShowCause
           ? el('div', { className: 'alert alert-warn' }, `CPC Order 21 Rule 22 Notice Alert (> 2 years since decree). Darkhast days left: ${summary.darkhastDaysRemaining ?? 'N/A'}`)
           : null,

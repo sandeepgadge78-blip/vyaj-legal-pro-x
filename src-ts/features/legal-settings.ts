@@ -34,6 +34,13 @@ import {
   setMasterVaultPin,
 } from '../data/vault-service.js';
 import type { LegalCaseRepository, LegalWorkspaceSnapshot } from '../data/legal-case-repo.js';
+import {
+  isEcourtsConfigured,
+  loadEcourtsConfig,
+  saveEcourtsConfig,
+  testEcourtsProxyHealth,
+} from '../data/ecourts-sync-service.js';
+import type { EcourtsProviderId } from '../types/legal.js';
 import { clearNode, el, showToast } from '../ui/dom-utils.js';
 
 const BACKUP_STATE_KEY = 'vyaj_legal_gdrive_backup_state_v1';
@@ -76,6 +83,8 @@ export function renderLegalSettings(params: {
   let fbStatusText = fbConfig ? `Connected to project: ${fbConfig.projectId}` : 'Not configured (Local Offline Mode)';
   let syncBusy = false;
   let recoveryCode: string | null = null;
+  let ecourtsConfig = loadEcourtsConfig();
+  let ecourtsTestStatus = '';
   let disposed = false;
 
   const refreshAsyncState = async (): Promise<void> => {
@@ -438,6 +447,100 @@ export function renderLegalSettings(params: {
       ),
     );
 
+
+    // Verified eCourts Live API Sync Card
+    const ecProviderSel = el('select', { className: 'select' },
+      el('option', { value: 'ecourtsindia', selected: ecourtsConfig.provider === 'ecourtsindia' }, 'eCourtsIndia Partner API (ecourtsindia.com)'),
+      el('option', { value: 'kleopatra', selected: ecourtsConfig.provider === 'kleopatra' }, 'Kleopatra E-Courts API (court-api.kleopatra.io)'),
+      el('option', { value: 'custom', selected: ecourtsConfig.provider === 'custom' }, 'Custom eCourts Backend Proxy'),
+    ) as HTMLSelectElement;
+    const ecProxyUrlIn = el('input', {
+      className: 'input',
+      type: 'url',
+      value: ecourtsConfig.proxyUrl,
+      placeholder: 'https://vyaj-ecourts-proxy.<you>.workers.dev',
+    }) as HTMLInputElement;
+    const ecProxyTokenIn = el('input', {
+      className: 'input',
+      type: 'password',
+      value: ecourtsConfig.proxyAuthToken ?? '',
+      placeholder: 'Optional X-Proxy-Token secret',
+    }) as HTMLInputElement;
+    const ecApiKeyIn = el('input', {
+      className: 'input',
+      type: 'password',
+      value: ecourtsConfig.apiKey ?? '',
+      placeholder: 'Optional (leave blank if set as Worker secret)',
+    }) as HTMLInputElement;
+    const ecLiveRefreshCb = el('input', {
+      type: 'checkbox',
+      checked: Boolean(ecourtsConfig.autoRefreshLive),
+    }) as HTMLInputElement;
+
+    const ecConfigured = isEcourtsConfigured(ecourtsConfig);
+    container.appendChild(
+      el('div', { className: 'card' },
+        el('div', { className: 'card-header' },
+          el('div', {},
+            el('div', { className: 'card-title' }, 'Verified eCourts Live API Sync'),
+            el('div', { className: 'card-sub' }, '1-click live Next Hearing Date, Case Stage, Judge & Orders sync via secure Cloudflare Worker proxy'),
+          ),
+          el('span', { className: ecConfigured ? 'badge badge-success' : 'badge badge-warn' },
+            ecConfigured ? `READY (${ecourtsConfig.provider})` : 'NOT CONFIGURED',
+          ),
+        ),
+        ecourtsTestStatus
+          ? el('div', { className: ecourtsTestStatus.startsWith('Connected') ? 'alert alert-info' : 'alert alert-warn', style: 'margin-bottom:8px;' }, ecourtsTestStatus)
+          : null,
+        el('div', { className: 'form-grid' },
+          el('div', { className: 'field' }, el('label', {}, 'eCourts API Provider'), ecProviderSel),
+          el('div', { className: 'field' }, el('label', {}, 'Backend Proxy URL'), ecProxyUrlIn),
+          el('div', { className: 'field' }, el('label', {}, 'Proxy Auth Token (Optional)'), ecProxyTokenIn),
+          el('div', { className: 'field' }, el('label', {}, 'API Key (Optional if stored on Worker)'), ecApiKeyIn),
+        ),
+        el('label', { style: 'display:flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;' },
+          ecLiveRefreshCb,
+          'Trigger live court refresh before reading (eCourtsIndia)',
+        ),
+        el('div', { className: 'row-actions', style: 'margin-top:10px;' },
+          el('button', {
+            className: 'btn btn-primary btn-sm',
+            onClick: () => {
+              ecourtsConfig = {
+                provider: ecProviderSel.value as EcourtsProviderId,
+                proxyUrl: ecProxyUrlIn.value.trim(),
+                proxyAuthToken: ecProxyTokenIn.value.trim(),
+                apiKey: ecApiKeyIn.value.trim(),
+                autoRefreshLive: ecLiveRefreshCb.checked,
+              };
+              saveEcourtsConfig(ecourtsConfig);
+              ecourtsTestStatus = '';
+              showToast('eCourts Live Sync configuration saved on this device.');
+              render();
+            },
+          }, 'Save eCourts Config'),
+          el('button', {
+            className: 'btn btn-sm',
+            onClick: async () => {
+              ecourtsConfig = {
+                provider: ecProviderSel.value as EcourtsProviderId,
+                proxyUrl: ecProxyUrlIn.value.trim(),
+                proxyAuthToken: ecProxyTokenIn.value.trim(),
+                apiKey: ecApiKeyIn.value.trim(),
+                autoRefreshLive: ecLiveRefreshCb.checked,
+              };
+              saveEcourtsConfig(ecourtsConfig);
+              ecourtsTestStatus = 'Testing proxy connection...';
+              render();
+              const res = await testEcourtsProxyHealth(ecourtsConfig);
+              ecourtsTestStatus = res.message;
+              showToast(res.ok ? `Proxy OK: ${res.message}` : res.message);
+              if (!disposed) render();
+            },
+          }, 'Test Proxy Connection'),
+        ),
+      ),
+    );
   };
 
   void refreshAsyncState();

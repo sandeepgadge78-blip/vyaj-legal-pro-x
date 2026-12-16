@@ -3,6 +3,7 @@ import type { LegalCaseRepository } from '../data/legal-case-repo.js';
 import type { CaseCategory, LegalCase } from '../types/legal.js';
 import { clearNode, el, makeId, showToast, todayIso } from '../ui/dom-utils.js';
 import { mountVirtualList } from '../ui/virtual-list.js';
+import { openEcourtsBulkSyncModal } from './legal-ecourts-sync.js';
 import { openSmartPdfImportModal } from './legal-pdf-import.js';
 
 export function renderCasesDashboard(params: {
@@ -78,6 +79,14 @@ export function renderCasesDashboard(params: {
         }, 'Smart PDF Import'),
         el('button', { className: 'btn', onClick: () => { showSearch = !showSearch; render(); } }, 'Search Cases'),
         el('button', { className: 'btn', onClick: () => { showFilters = !showFilters; render(); } }, 'Filters'),
+        el('button', {
+          className: 'btn btn-primary',
+          onClick: () => openEcourtsBulkSyncModal({
+            repo,
+            onSynced: () => render(),
+            onOpenSettings,
+          }),
+        }, 'Sync eCourts'),
         el('button', { className: 'btn', onClick: onOpenCalendar }, 'Hearing Calendar'),
         el('button', { className: 'btn', onClick: onOpenTasks }, 'Tasks & Deadlines'),
         el('button', { className: 'btn', onClick: () => onOpenReports() }, 'Legal Reports'),

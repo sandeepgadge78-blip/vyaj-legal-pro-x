@@ -155,6 +155,12 @@ export interface LegalCase {
   stayScope?: string;
   stayExpiryDate?: string;
   nextHearingDate?: string;
+  ecourtsStage?: string;
+  ecourtsStatus?: string;
+  ecourtsLastSyncedAt?: number;
+  ecourtsLastSyncProvider?: EcourtsProviderId;
+  ecourtsLastOrderDate?: string;
+  ecourtsLastOrderSummary?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -349,4 +355,65 @@ export interface SettlementRecord {
   consentTermsDocId?: string;
   notes?: string;
   updatedAt: number;
+}
+
+export type EcourtsProviderId = 'ecourtsindia' | 'kleopatra' | 'custom';
+
+export interface EcourtsSyncConfig {
+  provider: EcourtsProviderId;
+  proxyUrl: string;
+  proxyAuthToken?: string;
+  apiKey?: string;
+  autoRefreshLive?: boolean;
+}
+
+export interface EcourtsHearingItem {
+  hearingDate: string; // YYYY-MM-DD
+  nextHearingDate?: string; // YYYY-MM-DD
+  purpose?: string;
+  judgeName?: string;
+  businessSummary?: string;
+  status: 'Scheduled' | 'Completed' | 'Adjourned';
+}
+
+export interface EcourtsOrderItem {
+  orderDate: string; // YYYY-MM-DD
+  orderType?: string;
+  summary?: string;
+  pdfUrl?: string;
+}
+
+export interface EcourtsNormalizedCase {
+  cnr: string;
+  provider: EcourtsProviderId;
+  fetchedAt: number;
+  caseNumber?: string;
+  caseType?: string;
+  courtName?: string;
+  courtroom?: string;
+  judgeName?: string;
+  filingDate?: string;
+  registrationDate?: string;
+  nextHearingDate?: string;
+  caseStage?: string;
+  caseStatus?: string;
+  hearings: EcourtsHearingItem[];
+  orders: EcourtsOrderItem[];
+  rawWarnings: string[];
+}
+
+export interface EcourtsFieldDiff {
+  field: 'nextHearingDate' | 'courtName' | 'courtroom' | 'judgeName' | 'filingDate' | 'registrationDate' | 'ecourtsStage' | 'ecourtsStatus';
+  label: string;
+  currentValue: string;
+  incomingValue: string;
+  selected: boolean;
+}
+
+export interface EcourtsSyncPlan {
+  incoming: EcourtsNormalizedCase;
+  fieldChanges: EcourtsFieldDiff[];
+  newHearings: EcourtsHearingItem[];
+  updatedHearings: Array<{ existingId: string; item: EcourtsHearingItem }>;
+  orders: EcourtsOrderItem[];
 }
