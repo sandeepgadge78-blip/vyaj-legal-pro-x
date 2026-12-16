@@ -77,10 +77,13 @@ export function parseFirebaseWebConfig(raw: string): FirebaseWebConfig {
   };
 }
 
+const FB_CONFIG_DISABLED = '__DISABLED__';
+
 export function loadSavedFirebaseConfig(): FirebaseWebConfig | null {
   if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(FB_CONFIG_KEY);
+    if (raw === FB_CONFIG_DISABLED) return null;
     if (!raw) return DEFAULT_FIREBASE_CONFIG;
     return parseFirebaseWebConfig(raw);
   } catch {
@@ -90,7 +93,7 @@ export function loadSavedFirebaseConfig(): FirebaseWebConfig | null {
 
 export function saveFirebaseConfig(config: FirebaseWebConfig | null): void {
   if (typeof localStorage === 'undefined') return;
-  if (!config) localStorage.removeItem(FB_CONFIG_KEY);
+  if (!config) localStorage.setItem(FB_CONFIG_DISABLED ? FB_CONFIG_KEY : FB_CONFIG_KEY, FB_CONFIG_DISABLED);
   else localStorage.setItem(FB_CONFIG_KEY, JSON.stringify(config));
 }
 
@@ -145,7 +148,7 @@ function mergeById<T extends { id: string; clientTxId?: string; updatedAt?: numb
     } else {
       const localTs = item.updatedAt ?? item.createdAt ?? 0;
       const remoteTs = existing.updatedAt ?? existing.createdAt ?? 0;
-      if (localTs >= remoteTs) byId.set(item.id, item);
+      if (localTs > remoteTs) byId.set(item.id, item);
     }
   }
   return Array.from(byId.values());
@@ -213,25 +216,49 @@ export async function syncWorkspaceWithAdapter(params: {
     if (!lc.id) continue;
     const base = [...casesColPath, lc.id];
 
+    const [
+      documents, advocates, feePayments, hearings, tasks, summons, bailiffVisits,
+      decreeServices, executionCases, showCauseNotices, garnisheeNotices, appeals,
+      recoveries, courtDeposits, withdrawals, expenses, auditLogs,
+    ] = await Promise.all([
+      adapter.getCollectionDocs([...base, 'documents']),
+      adapter.getCollectionDocs([...base, 'advocates']),
+      adapter.getCollectionDocs([...base, 'feePayments']),
+      adapter.getCollectionDocs([...base, 'hearings']),
+      adapter.getCollectionDocs([...base, 'tasks']),
+      adapter.getCollectionDocs([...base, 'summons']),
+      adapter.getCollectionDocs([...base, 'bailiffVisits']),
+      adapter.getCollectionDocs([...base, 'decreeServices']),
+      adapter.getCollectionDocs([...base, 'executionCases']),
+      adapter.getCollectionDocs([...base, 'showCauseNotices']),
+      adapter.getCollectionDocs([...base, 'garnisheeNotices']),
+      adapter.getCollectionDocs([...base, 'appeals']),
+      adapter.getCollectionDocs([...base, 'recoveries']),
+      adapter.getCollectionDocs([...base, 'courtDeposits']),
+      adapter.getCollectionDocs([...base, 'withdrawals']),
+      adapter.getCollectionDocs([...base, 'expenses']),
+      adapter.getCollectionDocs([...base, 'auditLogs']),
+    ]);
+
     const bundle: LegalCaseBundle = {
       legalCase: lc,
-      documents: (await adapter.getCollectionDocs([...base, 'documents'])) as unknown as LegalCaseBundle['documents'],
-      advocates: (await adapter.getCollectionDocs([...base, 'advocates'])) as unknown as LegalCaseBundle['advocates'],
-      feePayments: (await adapter.getCollectionDocs([...base, 'feePayments'])) as unknown as LegalCaseBundle['feePayments'],
-      hearings: (await adapter.getCollectionDocs([...base, 'hearings'])) as unknown as LegalCaseBundle['hearings'],
-      tasks: (await adapter.getCollectionDocs([...base, 'tasks'])) as unknown as LegalCaseBundle['tasks'],
-      summons: (await adapter.getCollectionDocs([...base, 'summons'])) as unknown as LegalCaseBundle['summons'],
-      bailiffVisits: (await adapter.getCollectionDocs([...base, 'bailiffVisits'])) as unknown as LegalCaseBundle['bailiffVisits'],
-      decreeServices: (await adapter.getCollectionDocs([...base, 'decreeServices'])) as unknown as LegalCaseBundle['decreeServices'],
-      executionCases: (await adapter.getCollectionDocs([...base, 'executionCases'])) as unknown as LegalCaseBundle['executionCases'],
-      showCauseNotices: (await adapter.getCollectionDocs([...base, 'showCauseNotices'])) as unknown as LegalCaseBundle['showCauseNotices'],
-      garnisheeNotices: (await adapter.getCollectionDocs([...base, 'garnisheeNotices'])) as unknown as LegalCaseBundle['garnisheeNotices'],
-      appeals: (await adapter.getCollectionDocs([...base, 'appeals'])) as unknown as LegalCaseBundle['appeals'],
-      recoveries: (await adapter.getCollectionDocs([...base, 'recoveries'])) as unknown as LegalCaseBundle['recoveries'],
-      courtDeposits: (await adapter.getCollectionDocs([...base, 'courtDeposits'])) as unknown as LegalCaseBundle['courtDeposits'],
-      withdrawals: (await adapter.getCollectionDocs([...base, 'withdrawals'])) as unknown as LegalCaseBundle['withdrawals'],
-      expenses: (await adapter.getCollectionDocs([...base, 'expenses'])) as unknown as LegalCaseBundle['expenses'],
-      auditLogs: (await adapter.getCollectionDocs([...base, 'auditLogs'])) as unknown as LegalCaseBundle['auditLogs'],
+      documents: documents as unknown as LegalCaseBundle['documents'],
+      advocates: advocates as unknown as LegalCaseBundle['advocates'],
+      feePayments: feePayments as unknown as LegalCaseBundle['feePayments'],
+      hearings: hearings as unknown as LegalCaseBundle['hearings'],
+      tasks: tasks as unknown as LegalCaseBundle['tasks'],
+      summons: summons as unknown as LegalCaseBundle['summons'],
+      bailiffVisits: bailiffVisits as unknown as LegalCaseBundle['bailiffVisits'],
+      decreeServices: decreeServices as unknown as LegalCaseBundle['decreeServices'],
+      executionCases: executionCases as unknown as LegalCaseBundle['executionCases'],
+      showCauseNotices: showCauseNotices as unknown as LegalCaseBundle['showCauseNotices'],
+      garnisheeNotices: garnisheeNotices as unknown as LegalCaseBundle['garnisheeNotices'],
+      appeals: appeals as unknown as LegalCaseBundle['appeals'],
+      recoveries: recoveries as unknown as LegalCaseBundle['recoveries'],
+      courtDeposits: courtDeposits as unknown as LegalCaseBundle['courtDeposits'],
+      withdrawals: withdrawals as unknown as LegalCaseBundle['withdrawals'],
+      expenses: expenses as unknown as LegalCaseBundle['expenses'],
+      auditLogs: auditLogs as unknown as LegalCaseBundle['auditLogs'],
     };
 
     for (const sub of APPEND_ONLY_SUBCOLLECTIONS) {
@@ -363,8 +390,8 @@ export async function runLiveFirestoreSync(
   config: FirebaseWebConfig,
   repo: LegalCaseRepository,
 ): Promise<CloudSyncReport> {
-  const { auth, db, fsMod } = await getFirebaseRuntime(config);
-  const user = auth.currentUser;
+  const { db, fsMod } = await getFirebaseRuntime(config);
+  const user = await getCurrentFirebaseUser(config);
   if (!user) throw new Error('Sign in to Firebase before syncing.');
 
   const adapter: FirestoreSyncAdapter = {

@@ -90,6 +90,7 @@ export function openSmartPdfImportModal(params: {
     if (!file) return;
     uploadedFileName = file.name;
     rawPdfBytes = new Uint8Array(await file.arrayBuffer());
+    fileInput.value = '';
     await processFile(false, false, false);
   });
 
@@ -149,14 +150,23 @@ export function openSmartPdfImportModal(params: {
       if (courtFeePaid && courtFeePaid > 0) repo.addExpense(targetId, { id: makeId('exp'), caseId: targetId, clientTxId: makeId('tx-cfee'), category: 'Court fees', sourceModule: 'manual_expense', date: val('filingDate') ?? todayIso(), amountPaise: courtFeePaid, courtRecoverable: true, notes: `Court Fee${val('courtFeeGrn') ? ` (GRN: ${val('courtFeeGrn')})` : ''}`, isReversal: false, createdAt: Date.now() });
     }
 
+    let vaultNote = '';
     if (rawPdfBytes && uploadedFileName) {
       const catMap: Record<PdfImportDraft['documentType'], DocumentCategory> = { Judgment: 'Judgment', Decree: 'Decree', Plaint: 'Plaint', Recovery: 'Recovery Proof', SalarySlip: 'Salary Slip', Unknown: 'Other Documents' };
       try {
         const meta = await storeEncryptedVaultFile({ caseId: targetId, docId: makeId('doc'), category: catMap[draft.documentType], fileName: uploadedFileName, mimeType: 'application/pdf', plainBytes: rawPdfBytes, existingDocs: repo.getCaseBundle(targetId)?.documents ?? [], documentDate: val('judgmentDate') ?? val('filingDate') ?? todayIso() });
         repo.addDocument(targetId, meta);
-      } catch { /* ignore duplicate hash */ }
+        vaultNote = ' & PDF archived in Vault';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('duplicate')) {
+          vaultNote = ' (PDF already in Vault)';
+        } else {
+          vaultNote = ` (PDF NOT saved in Vault: ${msg})`;
+        }
+      }
     }
-    showToast(targetCase ? 'Case updated & PDF archived in Vault' : 'Case created & PDF archived in Vault');
+    showToast(`${targetCase ? 'Case updated' : 'Case created'}${vaultNote}`);
     onCaseCreated(targetId);
     closeModal(false);
   }

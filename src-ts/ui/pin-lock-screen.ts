@@ -16,6 +16,7 @@ export function mountPinLockScreen(params: {
   let currentRecord = params.record;
   let errorMsg = '';
   let recoveryMode = false;
+  let isBusy = false;
 
   const render = (): void => {
     clearNode(root);
@@ -44,6 +45,8 @@ export function mountPinLockScreen(params: {
       });
 
       const recover = async (): Promise<void> => {
+        if (isBusy) return;
+        isBusy = true;
         try {
           if (newPinInput.value !== confirmPinInput.value) {
             throw new Error('New PIN and confirmation do not match.');
@@ -55,6 +58,8 @@ export function mountPinLockScreen(params: {
         } catch (error) {
           errorMsg = error instanceof Error ? error.message : String(error);
           render();
+        } finally {
+          isBusy = false;
         }
       };
 
@@ -89,6 +94,8 @@ export function mountPinLockScreen(params: {
     });
 
     const handleUnlock = async (): Promise<void> => {
+      if (isBusy) return;
+      isBusy = true;
       try {
         const res = await verifyPinAttempt(currentRecord, pinInput.value);
         currentRecord = res.updatedRecord;
@@ -126,6 +133,8 @@ export function mountPinLockScreen(params: {
       } catch (error) {
         errorMsg = error instanceof Error ? error.message : String(error);
         render();
+      } finally {
+        isBusy = false;
       }
     };
 

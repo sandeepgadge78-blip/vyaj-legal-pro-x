@@ -135,11 +135,31 @@ export async function decodePortableBackup(
     recoveredVault = true;
   }
 
-  return {
-    plainWorkspace: await decodeWorkspaceData(backup.encryptedWorkspace),
-    recoveredVault,
-    encrypted: true,
-  };
+  try {
+    return {
+      plainWorkspace: await decodeWorkspaceData(backup.encryptedWorkspace),
+      recoveredVault,
+      encrypted: true,
+    };
+  } catch (err) {
+    if (recoveryCode && newPin && typeof localStorage !== 'undefined') {
+      const prevEnv = localStorage.getItem(MVK_ENVELOPE_STORAGE_KEY);
+      localStorage.setItem(MVK_ENVELOPE_STORAGE_KEY, JSON.stringify(envelope));
+      try {
+        await recoverMasterVaultWithCode(recoveryCode, newPin);
+        return {
+          plainWorkspace: await decodeWorkspaceData(backup.encryptedWorkspace),
+          recoveredVault: true,
+          encrypted: true,
+        };
+      } catch (recErr) {
+        if (prevEnv === null) localStorage.removeItem(MVK_ENVELOPE_STORAGE_KEY);
+        else localStorage.setItem(MVK_ENVELOPE_STORAGE_KEY, prevEnv);
+        throw recErr;
+      }
+    }
+    throw err;
+  }
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -150,7 +170,12 @@ function getStoredEnvelope(): MasterKeyEnvelope | null {
   if (typeof localStorage === 'undefined') return null;
   const raw = localStorage.getItem(MVK_ENVELOPE_STORAGE_KEY);
   if (!raw) return null;
-  const value = JSON.parse(raw) as Partial<MasterKeyEnvelope>;
+  let value: Partial<MasterKeyEnvelope>;
+  try {
+    value = JSON.parse(raw) as Partial<MasterKeyEnvelope>;
+  } catch {
+    throw new Error('Vault key envelope is corrupted. Restore from the saved recovery key or backup.');
+  }
   if (
     value.version !== 2 ||
     !value.pinSalt ||
@@ -387,10 +412,11 @@ export async function storeEncryptedVaultFile(params: {
     supersedesDocId: params.supersedesDocId,
   });
 
+  const blobKey = `${meta.caseId}_${meta.id}`;
   if (typeof indexedDB !== 'undefined' || (typeof navigator !== 'undefined' && navigator.storage && 'getDirectory' in navigator.storage)) {
-    meta.storageBackend = await saveEncryptedBlob(meta.sha256, cipherBytes);
+    meta.storageBackend = await saveEncryptedBlob(blobKey, cipherBytes);
   } else {
-    memoryFallbackBlobs.set(meta.sha256, cipherBytes);
+    memoryFallbackBlobs.set(blobKey, cipherBytes);
     meta.storageBackend = 'indexeddb';
   }
 
@@ -404,14 +430,16 @@ export async function readDecryptedVaultFile(meta: VaultDocumentMeta): Promise<U
   const masterKey = await getMasterKeyForDocumentOperation();
   let cipherBytes: Uint8Array | null = null;
 
+  const blobKey = `${meta.caseId}_${meta.id}`;
   if (typeof indexedDB !== 'undefined' || (typeof navigator !== 'undefined' && navigator.storage && 'getDirectory' in navigator.storage)) {
-    cipherBytes = await loadEncryptedBlob(meta.sha256, meta.storageBackend);
-    if (!cipherBytes) {
-      const alt = meta.storageBackend === 'opfs' ? 'indexeddb' : 'opfs';
-      cipherBytes = await loadEncryptedBlob(meta.sha256, alt);
-    }
+    const alt = meta.storageBackend === 'opfs' ? 'indexeddb' : 'opfs';
+    cipherBytes =
+      (await loadEncryptedBlob(blobKey, meta.storageBackend)) ??
+      (await loadEncryptedBlob(blobKey, alt)) ??
+      (await loadEncryptedBlob(meta.sha256, meta.storageBackend)) ??
+      (await loadEncryptedBlob(meta.sha256, alt));
   } else {
-    cipherBytes = memoryFallbackBlobs.get(meta.sha256) ?? null;
+    cipherBytes = memoryFallbackBlobs.get(blobKey) ?? memoryFallbackBlobs.get(meta.sha256) ?? null;
   }
 
   if (!cipherBytes) {
@@ -441,7 +469,9 @@ export async function openVaultDocumentAction(
     return;
   }
 
-  const win = window.open(url, '_blank', 'noopener,noreferrer');
+  const win = mode === 'print'
+    ? window.open(url, '_blank')
+    : window.open(url, '_blank', 'noopener,noreferrer');
   if (mode === 'print' && win) {
     win.addEventListener('load', () => {
       try { win.print(); } catch { /* ignore */ }

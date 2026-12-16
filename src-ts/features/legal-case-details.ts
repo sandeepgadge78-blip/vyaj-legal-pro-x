@@ -398,6 +398,7 @@ export function renderCaseWorkspace(params: {
           el('button', {
             className: 'btn btn-primary btn-sm',
             onClick: () => {
+              if (!caseNumIn.value.trim()) { showToast('Case Number cannot be empty'); return; }
               repo.updateCase(caseId, {
                 caseNumber: caseNumIn.value.trim(),
                 cnr: cnrIn.value.trim(),
@@ -667,10 +668,15 @@ export function renderCaseWorkspace(params: {
       panel.appendChild(el('button', {
         className: 'btn btn-primary btn-sm',
         onClick: () => {
+          const parsedRate = Number(jRate.value || '0');
+          if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+            showToast('Court-approved interest rate must be between 0% and 100%.');
+            return;
+          }
           repo.updateCase(caseId, {
             judgmentDate: jDate.value || undefined,
             decreePrincipalPaise: rupeesInputToPaise(jPrin.value),
-            courtInterestBps: Math.round(Number(jRate.value || '0') * 100),
+            courtInterestBps: Math.round(parsedRate * 100),
             courtInterestStartDate: jIntStart.value || c.courtInterestStartDate || (jDate.value || undefined),
             courtAwardedCostsPaise: rupeesInputToPaise(jCosts.value),
             category: 'Decreed',
@@ -952,7 +958,12 @@ export function renderCaseWorkspace(params: {
             if (paise <= 0) { showToast('Enter valid recovery amount'); return; }
             try {
               const supportingDocId = await uploadInlineFileToVault(rFile.files?.[0], 'Recovery Proof', bundle, rDate.value, rRef.value.trim() || undefined);
-              const alloc = computeRecoveryAllocation(paise, c.courtAwardedCostsPaise ?? 0, summary.pendingCourtInterestPaise ?? 0, c.decreePrincipalPaise ?? c.originalPrincipalPaise);
+              const costsPaidSoFar = bundle.recoveries.reduce((s, r) => s + r.allocatedCostsPaise, 0);
+              const pendingCosts = Math.max(0, (c.courtAwardedCostsPaise ?? 0) - costsPaidSoFar);
+              const schedAsOfRec = calculateCourtInterestSchedule({ legalCase: c, asOfDate: rDate.value || todayIso(), recoveries: bundle.recoveries });
+              const interestPaidSoFar = bundle.recoveries.reduce((s, r) => s + r.allocatedInterestPaise, 0);
+              const pendingInterest = Math.max(0, schedAsOfRec.totalCourtInterestPaise - interestPaidSoFar);
+              const alloc = computeRecoveryAllocation(paise, pendingCosts, pendingInterest, schedAsOfRec.remainingPrincipalPaise);
               const inCourt = rInCourt.value === 'yes';
               repo.addRecovery(caseId, {
                 id: makeId('rec'), caseId, clientTxId: makeId('tx-rec'),
@@ -1208,15 +1219,23 @@ export function renderCaseWorkspace(params: {
           onClick: () => {
             const payPaise = rupeesInputToPaise(sRec.value);
             if (payPaise <= 0) { showToast('Enter Received Amt > 0 first'); return; }
-            const alloc = computeRecoveryAllocation(payPaise, c.courtAwardedCostsPaise ?? 0, summary.pendingCourtInterestPaise ?? 0, c.decreePrincipalPaise ?? c.originalPrincipalPaise);
-            repo.addRecovery(caseId, {
-              id: makeId('rec'), caseId, clientTxId: makeId('tx-settle'), date: sDate.value, month: sDate.value.slice(0, 7),
+            const costsPaidSoFar = bundle.recoveries.reduce((s, r) => s + r.allocatedCostsPaise, 0);
+            const pendingCosts = Math.max(0, (c.courtAwardedCostsPaise ?? 0) - costsPaidSoFar);
+            const schedAsOfSettle = calculateCourtInterestSchedule({ legalCase: c, asOfDate: sDate.value || todayIso(), recoveries: bundle.recoveries });
+            const interestPaidSoFar = bundle.recoveries.reduce((s, r) => s + r.allocatedInterestPaise, 0);
+            const pendingInterest = Math.max(0, schedAsOfSettle.totalCourtInterestPaise - interestPaidSoFar);
+            const alloc = computeRecoveryAllocation(payPaise, pendingCosts, pendingInterest, schedAsOfSettle.remainingPrincipalPaise);
+            const settleTxId = `tx-settle-${caseId}-${sDate.value}-${payPaise}`;
+            try {
+              repo.addRecovery(caseId, {
+                id: makeId('rec'), caseId, clientTxId: settleTxId, date: sDate.value, month: sDate.value.slice(0, 7),
               amountPaise: payPaise, source: 'Direct Payment', referenceNumber: `Settlement (${sMode.value})`, depositedInCourt: false,
               allocatedCostsPaise: alloc.allocatedCostsPaise, allocatedInterestPaise: alloc.allocatedInterestPaise,
               allocatedPrincipalPaise: alloc.allocatedPrincipalPaise, notes: sNotes.value.trim() || 'Settlement receipt',
-              isReversal: false, createdAt: Date.now(),
-            }, false);
-            showToast(`Posted ${formatRupeesFromPaise(payPaise)} to Recovery Ledger`);
+                isReversal: false, createdAt: Date.now(),
+              }, false);
+              showToast(`Posted ${formatRupeesFromPaise(payPaise)} to Recovery Ledger`);
+            } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
           },
         }, 'Post Payment to Recovery'),
       ));

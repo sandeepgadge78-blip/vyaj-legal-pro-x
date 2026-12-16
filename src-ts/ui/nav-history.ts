@@ -39,6 +39,7 @@ interface ModalBackEntry {
 }
 
 const modalStack: ModalBackEntry[] = [];
+let pendingProgrammaticModalPops = 0;
 
 export function registerModalBack(id: string, closeFromPop: () => void): void {
   modalStack.push({ id, closeFromPop });
@@ -56,11 +57,16 @@ export function unregisterModalBack(id: string, triggeredByPopstate: boolean): v
     window.history &&
     (window.history.state as { vyajModalId?: string } | null)?.vyajModalId === id
   ) {
+    pendingProgrammaticModalPops += 1;
     window.history.back();
   }
 }
 
 export function handleTopModalPop(): boolean {
+  if (pendingProgrammaticModalPops > 0) {
+    pendingProgrammaticModalPops -= 1;
+    return true;
+  }
   const top = modalStack.pop();
   if (!top) return false;
   top.closeFromPop();

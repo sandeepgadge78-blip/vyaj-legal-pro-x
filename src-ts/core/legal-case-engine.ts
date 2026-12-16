@@ -150,8 +150,9 @@ export function calculateCourtInterestSchedule(params: {
   const reversedRecoveryIds = new Set(recoveries.filter((r) => r.isReversal && r.reversesId).map((r) => r.reversesId!));
   const effectiveReductions = recoveries
     .filter((r) => !r.isReversal && !reversedRecoveryIds.has(r.id) && r.allocatedPrincipalPaise > 0)
+    .filter((r) => !r.depositedInCourt || Boolean(r.paymentNoticeServiceDate))
     .map((r) => ({
-      effectiveDate: r.depositedInCourt && r.paymentNoticeServiceDate ? r.paymentNoticeServiceDate : r.date,
+      effectiveDate: r.depositedInCourt ? r.paymentNoticeServiceDate! : r.date,
       principalReducedPaise: r.allocatedPrincipalPaise,
       isO21Stop: Boolean(r.depositedInCourt && r.paymentNoticeServiceDate),
     }))
@@ -211,6 +212,21 @@ export function calculateCourtInterestSchedule(params: {
         rateBps,
         interestPaise: interest,
       });
+    }
+  }
+
+  // Apply reductions occurring on endIso (or <= endIso when startIso === endIso)
+  if (boundaries.length === 1) {
+    for (const red of effectiveReductions) {
+      if (red.effectiveDate <= endIso) {
+        runningPrincipal = Math.max(0, runningPrincipal - red.principalReducedPaise);
+      }
+    }
+  } else {
+    for (const red of effectiveReductions) {
+      if (red.effectiveDate === endIso) {
+        runningPrincipal = Math.max(0, runningPrincipal - red.principalReducedPaise);
+      }
     }
   }
 
@@ -303,19 +319,24 @@ export function buildCaseFinancialSummary(params: {
   } = params;
   const effectiveRateChanges = rateChanges.length > 0 ? rateChanges : legalCase.courtRateSegments ?? [];
 
-  const hasVerifiedPaymentRecords = recoveries.length > 0 || deposits.length > 0;
+  const reversedRecoveryIds = new Set(
+    recoveries.filter((r) => r.isReversal && r.reversesId).map((r) => r.reversesId!),
+  );
+  const activeDeposits = deposits.filter((d) => !d.recoveryId || !reversedRecoveryIds.has(d.recoveryId));
+  const activeDepositIds = new Set(activeDeposits.map((d) => d.id));
+  const hasVerifiedPaymentRecords = recoveries.length > 0 || activeDeposits.length > 0;
 
   // Net recovery (reversals carry negative amountPaise; withdrawals are NOT added to recovery!)
   const totalRecoveryPaise = hasVerifiedPaymentRecords
     ? recoveries.reduce((sum, r) => sum + r.amountPaise, 0)
     : null;
 
-  const totalDepositedPaise = deposits.length > 0
-    ? deposits.reduce((sum, d) => sum + d.depositedPaise, 0)
+  const totalDepositedPaise = activeDeposits.length > 0
+    ? activeDeposits.reduce((sum, d) => sum + d.depositedPaise, 0)
     : null;
 
-  const totalWithdrawnPaise = deposits.length > 0
-    ? withdrawals.reduce((sum, w) => sum + w.amountPaise, 0)
+  const totalWithdrawnPaise = activeDeposits.length > 0
+    ? withdrawals.filter((w) => activeDepositIds.has(w.depositId)).reduce((sum, w) => sum + w.amountPaise, 0)
     : null;
 
   const pendingInCourtPaise =
@@ -336,6 +357,7 @@ export function buildCaseFinancialSummary(params: {
   });
 
   const interestVerified =
+    interestResult.warnings.length === 0 &&
     legalCase.courtInterestBps !== undefined &&
     legalCase.courtInterestBps !== null &&
     Boolean(legalCase.courtInterestStartDate ?? legalCase.decreeDate ?? legalCase.judgmentDate);

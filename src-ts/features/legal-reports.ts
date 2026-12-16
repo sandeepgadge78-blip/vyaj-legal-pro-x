@@ -72,7 +72,7 @@ export function renderLegalReports(params: {
               const url = URL.createObjectURL(blob);
               const a = el('a', { href: url, download: `${selectedType}-${asOfDate}.csv` });
               a.click();
-              URL.revokeObjectURL(url);
+              setTimeout(() => URL.revokeObjectURL(url), 5000);
               showToast('Downloaded safe Excel-compatible CSV');
             },
           }, 'Export Excel (.csv)'),

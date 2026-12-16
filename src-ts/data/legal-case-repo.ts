@@ -220,7 +220,13 @@ export class LegalCaseRepository {
     }
   }
 
+  private localTodayIso(): string {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
   private appendAudit(bundle: LegalCaseBundle, action: string, entityType: string, entityId: string, details: string): void {
+    bundle.legalCase.updatedAt = Date.now();
     bundle.auditLogs.push({
       id: `aud-${Date.now()}-${bundle.auditLogs.length + 1}`,
       caseId: bundle.legalCase.id,
@@ -366,7 +372,7 @@ export class LegalCaseRepository {
       clientTxId,
       feeType: orig.feeType,
       amountPaise: -Math.abs(orig.amountPaise),
-      date: new Date().toISOString().slice(0, 10),
+      date: this.localTodayIso(),
       isReversal: true,
       reversesId: orig.id,
       reversalReason: reason,
@@ -415,7 +421,7 @@ export class LegalCaseRepository {
       id: `rev-${originalRecoveryId}-${Date.now()}`,
       caseId,
       clientTxId,
-      date: new Date().toISOString().slice(0, 10),
+      date: this.localTodayIso(),
       month: orig.month,
       amountPaise: -Math.abs(orig.amountPaise),
       source: orig.source,
@@ -439,6 +445,9 @@ export class LegalCaseRepository {
     this.assertNewTxId(withdrawal.clientTxId);
     const deposit = bundle.courtDeposits.find((d) => d.id === withdrawal.depositId);
     if (!deposit) throw new Error('Target Court Deposit not found.');
+    if (deposit.recoveryId && bundle.recoveries.some((r) => r.isReversal && r.reversesId === deposit.recoveryId)) {
+      throw new Error('Cannot withdraw from a Court Deposit whose linked recovery has been reversed.');
+    }
 
     if (!withdrawal.isReversal) {
       const guard = checkCourtWithdrawalGuard(deposit, bundle.withdrawals, withdrawal.amountPaise);

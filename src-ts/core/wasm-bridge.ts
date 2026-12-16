@@ -90,6 +90,11 @@ export function tsDaysBetween(y1: number, m1: number, d1: number, y2: number, m2
   return diff < 0 ? 0 : diff;
 }
 
+function toSafeBigInt(n: number): bigint {
+  if (!Number.isFinite(n)) return 0n;
+  return BigInt(Math.round(n));
+}
+
 export function tsCalcSimpleInterestPaise(
   principalPaise: number,
   rateBps: number,
@@ -97,14 +102,14 @@ export function tsCalcSimpleInterestPaise(
   dayBasis: number = 365,
 ): number {
   if (principalPaise <= 0 || rateBps <= 0 || days <= 0 || dayBasis <= 0) return 0;
-  const num = BigInt(principalPaise) * BigInt(rateBps) * BigInt(days);
-  const den = 10000n * BigInt(dayBasis);
+  const num = toSafeBigInt(principalPaise) * toSafeBigInt(rateBps) * toSafeBigInt(days);
+  const den = 10000n * toSafeBigInt(dayBasis);
   return Number((num + den / 2n) / den);
 }
 
 export function tsValidateWithdrawal(deposited: number, alreadyWithdrawn: number, request: number): number {
   if (request <= 0 || deposited <= 0 || alreadyWithdrawn < 0) return 1;
-  if (BigInt(alreadyWithdrawn) + BigInt(request) > BigInt(deposited)) return 2;
+  if (toSafeBigInt(alreadyWithdrawn) + toSafeBigInt(request) > toSafeBigInt(deposited)) return 2;
   return 0;
 }
 
@@ -135,7 +140,7 @@ export function tsAllocateRecoveryPaise(
 
 export function tsCpc60AttachableSalary(netSalaryPaise: number): number {
   const EXEMPT_BASE = 100000n; // Rs 1,000.00
-  const net = BigInt(netSalaryPaise);
+  const net = toSafeBigInt(netSalaryPaise);
   if (net <= EXEMPT_BASE) return 0;
   return Number((net - EXEMPT_BASE) / 3n);
 }
@@ -178,10 +183,10 @@ export function calcSimpleInterestPaise(
   if (wasmExports) {
     return Number(
       wasmExports.wasm_simple_interest(
-        BigInt(principalPaise),
-        BigInt(rateBps),
-        BigInt(days),
-        BigInt(dayBasis),
+        toSafeBigInt(principalPaise),
+        toSafeBigInt(rateBps),
+        toSafeBigInt(days),
+        toSafeBigInt(dayBasis),
       ),
     );
   }
@@ -191,9 +196,9 @@ export function calcSimpleInterestPaise(
 export function validateWithdrawal(depositedPaise: number, alreadyWithdrawnPaise: number, requestPaise: number): number {
   if (wasmExports) {
     return wasmExports.wasm_validate_withdrawal(
-      BigInt(depositedPaise),
-      BigInt(alreadyWithdrawnPaise),
-      BigInt(requestPaise),
+      toSafeBigInt(depositedPaise),
+      toSafeBigInt(alreadyWithdrawnPaise),
+      toSafeBigInt(requestPaise),
     );
   }
   return tsValidateWithdrawal(depositedPaise, alreadyWithdrawnPaise, requestPaise);
@@ -201,7 +206,7 @@ export function validateWithdrawal(depositedPaise: number, alreadyWithdrawnPaise
 
 export function depositStatusCode(depositedPaise: number, withdrawnPaise: number): number {
   if (wasmExports) {
-    return wasmExports.wasm_deposit_status(BigInt(depositedPaise), BigInt(withdrawnPaise));
+    return wasmExports.wasm_deposit_status(toSafeBigInt(depositedPaise), toSafeBigInt(withdrawnPaise));
   }
   return tsDepositStatusCode(depositedPaise, withdrawnPaise);
 }
@@ -216,10 +221,10 @@ export function allocateRecoveryPaise(
     const outPtr = wasmExports.alloc(32);
     try {
       wasmExports.wasm_allocate_recovery(
-        BigInt(paymentPaise),
-        BigInt(costsPaise),
-        BigInt(interestPaise),
-        BigInt(principalPaise),
+        toSafeBigInt(paymentPaise),
+        toSafeBigInt(costsPaise),
+        toSafeBigInt(interestPaise),
+        toSafeBigInt(principalPaise),
         outPtr,
       );
       const view = new BigInt64Array(wasmExports.memory.buffer, outPtr, 4);
@@ -233,7 +238,7 @@ export function allocateRecoveryPaise(
 
 export function cpc60AttachableSalary(netSalaryPaise: number): number {
   if (wasmExports) {
-    return Number(wasmExports.wasm_cpc60_attachable_salary(BigInt(netSalaryPaise)));
+    return Number(wasmExports.wasm_cpc60_attachable_salary(toSafeBigInt(netSalaryPaise)));
   }
   return tsCpc60AttachableSalary(netSalaryPaise);
 }
@@ -262,7 +267,7 @@ export function validateDateOrder(y1: number, m1: number, d1: number, y2: number
 }
 
 export function validateFinancialBounds(amountPaise: number, rateBps: number): number {
-  if (wasmExports) return wasmExports.wasm_validate_bounds(BigInt(amountPaise), BigInt(rateBps));
+  if (wasmExports) return wasmExports.wasm_validate_bounds(toSafeBigInt(amountPaise), toSafeBigInt(rateBps));
   if (amountPaise < 0 || amountPaise > 1_000_000_000_000) return 3;
   if (rateBps < 0 || rateBps > 10_000) return 4;
   return 0;

@@ -76,6 +76,7 @@ export function renderLegalSettings(params: {
   let fbStatusText = fbConfig ? `Connected to project: ${fbConfig.projectId}` : 'Not configured (Local Offline Mode)';
   let syncBusy = false;
   let recoveryCode: string | null = null;
+  let disposed = false;
 
   const refreshAsyncState = async (): Promise<void> => {
     const fp = await computeSnapshotFingerprint(repo.exportSnapshot());
@@ -87,7 +88,7 @@ export function renderLegalSettings(params: {
         fbUser = null;
       }
     }
-    render();
+    if (!disposed) render();
   };
 
   const render = (): void => {
@@ -128,6 +129,7 @@ export function renderLegalSettings(params: {
             onClick: async () => {
               if (pinRec?.enabled) {
                 const check = await verifyPinAttempt(pinRec, oldPinIn.value);
+                savePinRecord(check.updatedRecord);
                 if (!check.ok) { showToast(check.reason ?? 'Current PIN incorrect'); return; }
               }
               const fmtErr = validatePinFormat(newPinIn.value);
@@ -152,6 +154,7 @@ export function renderLegalSettings(params: {
             className: 'btn btn-danger btn-sm',
             onClick: async () => {
               const check = await verifyPinAttempt(pinRec, oldPinIn.value);
+              savePinRecord(check.updatedRecord);
               if (!check.ok) { showToast(check.reason ?? 'Enter Current PIN to disable'); return; }
               if (vaultProtected && hasWorkspaceData) {
                 showToast('PIN cannot be disabled while protected case data exists. Export your data first, or change the PIN instead.');
@@ -170,6 +173,7 @@ export function renderLegalSettings(params: {
             onClick: async () => {
               try {
                 const check = await verifyPinAttempt(pinRec, oldPinIn.value);
+                savePinRecord(check.updatedRecord);
                 if (!check.ok) throw new Error(check.reason ?? 'Enter the current PIN.');
                 recoveryCode = await rotateMasterVaultRecoveryCode(oldPinIn.value.trim());
                 render();
@@ -335,7 +339,7 @@ export function renderLegalSettings(params: {
       placeholder: 'New 8–12 digit PIN (new-device restore only)',
     });
     const importFile = el('input', {
-      type: 'file', accept: 'application/json,.json', style: 'display:none',
+      type: 'file', accept: 'application/json,.json,.enc,.json.enc', style: 'display:none',
       onChange: async (ev: Event) => {
         const file = (ev.target as HTMLInputElement).files?.[0];
         if (!file) return;
@@ -424,7 +428,7 @@ export function renderLegalSettings(params: {
                 const url = URL.createObjectURL(blob);
                 const a = el('a', { href: url, download: `vyaj-legal-backup-${new Date().toISOString().slice(0, 10)}.json` });
                 a.click();
-                URL.revokeObjectURL(url);
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
                 showToast('Encrypted local backup downloaded.');
               } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
             },
@@ -437,5 +441,5 @@ export function renderLegalSettings(params: {
   };
 
   void refreshAsyncState();
-  return () => {};
+  return () => { disposed = true; };
 }

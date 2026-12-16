@@ -35,6 +35,7 @@ export function renderCasesDashboard(params: {
     let totalRecovery = 0;
     let totalPendingCourt = 0;
     let hasAnyRecovery = false;
+    let hasAnyCourtDeposit = false;
     let nextHearing: string | null = null;
 
     const summaries = new Map<string, ReturnType<typeof buildCaseFinancialSummary>>();
@@ -49,8 +50,8 @@ export function renderCasesDashboard(params: {
       totalClaim += b.legalCase.claimAmountPaise;
       if (b.legalCase.decreePrincipalPaise) totalDecreed += b.legalCase.decreePrincipalPaise;
       if (sum.totalRecoveryPaise !== null) { totalRecovery += sum.totalRecoveryPaise; hasAnyRecovery = true; }
-      if (sum.pendingInCourtPaise !== null) totalPendingCourt += sum.pendingInCourtPaise;
-      if (b.legalCase.nextHearingDate && (!nextHearing || b.legalCase.nextHearingDate < nextHearing)) {
+      if (sum.pendingInCourtPaise !== null) { totalPendingCourt += sum.pendingInCourtPaise; hasAnyCourtDeposit = true; }
+      if (b.legalCase.nextHearingDate && b.legalCase.nextHearingDate >= today && (!nextHearing || b.legalCase.nextHearingDate < nextHearing)) {
         nextHearing = b.legalCase.nextHearingDate;
       }
     }
@@ -62,7 +63,7 @@ export function renderCasesDashboard(params: {
         stat('Total Claim', formatRupeesFromPaise(totalClaim)),
         stat('Decreed Principal', totalDecreed > 0 ? formatRupeesFromPaise(totalDecreed) : 'Not verified'),
         stat('Total Recovery', hasAnyRecovery ? formatRupeesFromPaise(totalRecovery) : 'Not verified'),
-        stat('Pending in Court', hasAnyRecovery ? formatRupeesFromPaise(totalPendingCourt) : 'Not verified'),
+        stat('Pending in Court', hasAnyCourtDeposit ? formatRupeesFromPaise(totalPendingCourt) : 'Not verified'),
         stat('Next Hearing', nextHearing ?? 'None scheduled'),
       ),
     );
@@ -85,18 +86,20 @@ export function renderCasesDashboard(params: {
       ),
     );
 
+    const listSlot = el('div');
+
     if (showSearch) {
       const sIn = el('input', {
         className: 'input', value: searchQuery,
         placeholder: 'Search by Defendant Name, Case No, CNR, Advocate, or Office...',
-        onInput: (ev: Event) => { searchQuery = (ev.target as HTMLInputElement).value; render(); },
+        onInput: (ev: Event) => { searchQuery = (ev.target as HTMLInputElement).value; renderCaseListOnly(); },
       });
       container.appendChild(el('div', { className: 'card' }, sIn));
     }
 
     if (showFilters) {
-      const cIn = el('input', { className: 'input', value: courtFilter, placeholder: 'Filter by Court Name', onInput: (ev: Event) => { courtFilter = (ev.target as HTMLInputElement).value; render(); } });
-      const yIn = el('input', { className: 'input', value: yearFilter, placeholder: 'Filing Year (e.g. 2024)', onInput: (ev: Event) => { yearFilter = (ev.target as HTMLInputElement).value; render(); } });
+      const cIn = el('input', { className: 'input', value: courtFilter, placeholder: 'Filter by Court Name', onInput: (ev: Event) => { courtFilter = (ev.target as HTMLInputElement).value; renderCaseListOnly(); } });
+      const yIn = el('input', { className: 'input', value: yearFilter, placeholder: 'Filing Year (e.g. 2024)', onInput: (ev: Event) => { yearFilter = (ev.target as HTMLInputElement).value; renderCaseListOnly(); } });
       container.appendChild(el('div', { className: 'card' }, el('div', { className: 'form-grid' }, cIn, yIn)));
     }
 
@@ -117,73 +120,81 @@ export function renderCasesDashboard(params: {
       ),
     );
 
-    const filtered = allBundles.filter((b) => {
-      const c = b.legalCase;
-      if (activeCategory !== 'All Cases' && c.category !== activeCategory) return false;
-      if (courtFilter.trim() && !c.courtName.toLowerCase().includes(courtFilter.trim().toLowerCase())) return false;
-      if (yearFilter.trim() && !c.filingDate.startsWith(yearFilter.trim())) return false;
-      if (searchQuery.trim()) {
-        const hay = [
-          c.primaryDefendantName, c.caseNumber, c.cnr, c.courtName,
-          ...b.advocates.map((a) => a.name),
-          ...c.defendants.map((d) => d.officeAddress ?? ''),
-        ].join(' ').toLowerCase();
-        if (!hay.includes(searchQuery.trim().toLowerCase())) return false;
-      }
-      return true;
-    });
+    container.appendChild(listSlot);
 
-    if (filtered.length === 0) {
-      container.appendChild(
-        el('div', { className: 'card' },
-          el('div', { className: 'card-title' }, 'No Civil Court Cases yet'),
-          el('div', { className: 'card-sub', style: 'margin:6px 0 10px;' }, 'Upload a real Plaint/Judgment PDF using Smart PDF Import, add manually, or load a sample case to verify calculations.'),
-          el('button', {
-            className: 'btn btn-sm',
-            onClick: () => {
-              seedSampleJudgmentCase(repo);
-              showToast('Sample case loaded (Shashikant D. Ghadigaonkar)');
-            },
-          }, 'Load Sample Judgment Case (Demo)'),
-        ),
-      );
-      return;
-    }
-
-    const listWrap = el('div');
-    container.appendChild(listWrap);
-    cleanupVirtual = mountVirtualList({
-      container: listWrap,
-      items: filtered,
-      rowHeightPx: 230,
-      renderItem: (b) => {
+    function renderCaseListOnly(): void {
+      if (cleanupVirtual) { cleanupVirtual(); cleanupVirtual = null; }
+      clearNode(listSlot);
+      const filtered = allBundles.filter((b) => {
         const c = b.legalCase;
-        const sum = summaries.get(c.id)!;
-        return el('div', { className: 'card' },
-          el('div', { className: 'card-header' },
-            el('div', {},
-              el('div', { className: 'card-title' }, c.primaryDefendantName),
-              el('div', { className: 'card-sub' }, `${c.caseNumber} · CNR: ${c.cnr} · ${c.courtName}`),
-            ),
-            el('span', { className: c.category === 'Decreed' ? 'badge badge-success' : 'badge badge-primary' }, c.category),
-          ),
-          el('div', { className: 'kv-grid' },
-            kv('Mool Muddal', formatRupeesFromPaise(sum.originalPrincipalPaise)),
-            kv('Claim Amount', formatRupeesFromPaise(sum.claimAmountPaise)),
-            kv('Original / Court Interest', `${c.originalInterestBps / 100}% / ${c.courtInterestBps !== undefined ? `${c.courtInterestBps / 100}%` : 'Not verified'}`),
-            kv('Judgment Date', c.judgmentDate ?? 'Not verified'),
-            kv('Baki Court Interest', formatRupeesFromPaise(sum.pendingCourtInterestPaise)),
-            kv('Total Recovery', formatRupeesFromPaise(sum.totalRecoveryPaise)),
-            kv('Pending in Court', formatRupeesFromPaise(sum.pendingInCourtPaise)),
-            kv('Next Hearing', c.nextHearingDate ?? 'Not scheduled'),
-          ),
-          el('div', { className: 'row-actions' },
-            el('button', { className: 'btn btn-primary btn-sm', onClick: () => onOpenCase(c.id) }, 'Complete Case Details'),
-            el('button', { className: 'btn btn-sm', onClick: () => onOpenReports(c.id) }, 'Reports'),
+        if (activeCategory !== 'All Cases' && c.category !== activeCategory) return false;
+        if (courtFilter.trim() && !c.courtName.toLowerCase().includes(courtFilter.trim().toLowerCase())) return false;
+        if (yearFilter.trim() && !c.filingDate.startsWith(yearFilter.trim())) return false;
+        if (searchQuery.trim()) {
+          const hay = [
+            c.primaryDefendantName, c.caseNumber, c.cnr, c.courtName,
+            ...b.advocates.map((a) => a.name),
+            ...c.defendants.map((d) => d.officeAddress ?? ''),
+          ].join(' ').toLowerCase();
+          if (!hay.includes(searchQuery.trim().toLowerCase())) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listSlot.appendChild(
+          el('div', { className: 'card' },
+            el('div', { className: 'card-title' }, 'No Civil Court Cases yet'),
+            el('div', { className: 'card-sub', style: 'margin:6px 0 10px;' }, 'Upload a real Plaint/Judgment PDF using Smart PDF Import, add manually, or load a sample case to verify calculations.'),
+            el('button', {
+              className: 'btn btn-sm',
+              onClick: () => {
+                seedSampleJudgmentCase(repo);
+                showToast('Sample case loaded (Shashikant D. Ghadigaonkar)');
+              },
+            }, 'Load Sample Judgment Case (Demo)'),
           ),
         );
-      },
-    });
+        return;
+      }
+
+      const listWrap = el('div');
+      listSlot.appendChild(listWrap);
+      cleanupVirtual = mountVirtualList({
+        container: listWrap,
+        items: filtered,
+        rowHeightPx: 230,
+        renderItem: (b) => {
+          const c = b.legalCase;
+          const sum = summaries.get(c.id)!;
+          return el('div', { className: 'card' },
+            el('div', { className: 'card-header' },
+              el('div', {},
+                el('div', { className: 'card-title' }, c.primaryDefendantName),
+                el('div', { className: 'card-sub' }, `${c.caseNumber} · CNR: ${c.cnr} · ${c.courtName}`),
+              ),
+              el('span', { className: c.category === 'Decreed' ? 'badge badge-success' : 'badge badge-primary' }, c.category),
+            ),
+            el('div', { className: 'kv-grid' },
+              kv('Mool Muddal', formatRupeesFromPaise(sum.originalPrincipalPaise)),
+              kv('Claim Amount', formatRupeesFromPaise(sum.claimAmountPaise)),
+              kv('Original / Court Interest', `${c.originalInterestBps / 100}% / ${c.courtInterestBps !== undefined ? `${c.courtInterestBps / 100}%` : 'Not verified'}`),
+              kv('Judgment Date', c.judgmentDate ?? 'Not verified'),
+              kv('Baki Court Interest', formatRupeesFromPaise(sum.pendingCourtInterestPaise)),
+              kv('Total Recovery', formatRupeesFromPaise(sum.totalRecoveryPaise)),
+              kv('Pending in Court', formatRupeesFromPaise(sum.pendingInCourtPaise)),
+              kv('Next Hearing', c.nextHearingDate ?? 'Not scheduled'),
+            ),
+            el('div', { className: 'row-actions' },
+              el('button', { className: 'btn btn-primary btn-sm', onClick: () => onOpenCase(c.id) }, 'Complete Case Details'),
+              el('button', { className: 'btn btn-sm', onClick: () => onOpenReports(c.id) }, 'Reports'),
+            ),
+          );
+        },
+      });
+    }
+
+    renderCaseListOnly();
   };
 
   function stat(label: string, val: string): HTMLElement {

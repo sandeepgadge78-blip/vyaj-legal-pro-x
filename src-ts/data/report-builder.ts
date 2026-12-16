@@ -348,7 +348,16 @@ export function buildHearingReminderSlots(bundles: LegalCaseBundle[]): ReminderS
  * Exports all Scheduled Court Hearings as a native RFC 5545 .ics calendar file
  * with 10 AM, 4 PM, and 6 PM day-before phone alerts (100% offline-reliable).
  */
+function escapeIcsText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
 export function buildHearingsIcs(bundles: LegalCaseBundle[]): string {
+  const dtStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -363,10 +372,11 @@ export function buildHearingsIcs(bundles: LegalCaseBundle[]): string {
       lines.push(
         'BEGIN:VEVENT',
         `UID:${h.id}@vyaj-legal-pro-x`,
+        `DTSTAMP:${dtStamp}`,
         `DTSTART;VALUE=DATE:${dt}`,
-        `SUMMARY:Court Hearing: ${b.legalCase.caseNumber} (${b.legalCase.primaryDefendantName})`,
-        `LOCATION:${b.legalCase.courtName}`,
-        `DESCRIPTION:${(h.purpose ?? 'Scheduled Court Hearing').replace(/\n/g, ' ')}`,
+        `SUMMARY:${escapeIcsText(`Court Hearing: ${b.legalCase.caseNumber} (${b.legalCase.primaryDefendantName})`)}`,
+        `LOCATION:${escapeIcsText(b.legalCase.courtName)}`,
+        `DESCRIPTION:${escapeIcsText(h.purpose ?? 'Scheduled Court Hearing')}`,
         'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:First Reminder (10 AM Day Before)', 'TRIGGER:-PT14H', 'END:VALARM',
         'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Second Reminder (4 PM Day Before)', 'TRIGGER:-PT8H', 'END:VALARM',
         'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Final Reminder (6 PM Day Before)', 'TRIGGER:-PT6H', 'END:VALARM',

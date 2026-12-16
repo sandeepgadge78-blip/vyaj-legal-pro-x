@@ -118,8 +118,12 @@ export async function executeSmartDriveBackup(params: {
 
   let deletedOldFileId: string | undefined;
   if (state.lastDriveFileId && state.lastDriveFileId !== newFileId) {
-    await transport.deleteBackup(state.lastDriveFileId);
-    deletedOldFileId = state.lastDriveFileId;
+    try {
+      await transport.deleteBackup(state.lastDriveFileId);
+      deletedOldFileId = state.lastDriveFileId;
+    } catch {
+      // New backup is already uploaded & verified; keep nextState so it is not orphaned.
+    }
   }
 
   const nextState: DriveBackupState = {
@@ -156,7 +160,7 @@ export class GoogleDriveRestTransport implements DriveBackupTransport {
     });
 
     const head = new TextEncoder().encode(
-      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`,
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
     );
     const tail = new TextEncoder().encode(`\r\n--${boundary}--`);
     const body = new Uint8Array(head.byteLength + bytes.byteLength + tail.byteLength);

@@ -31,7 +31,7 @@ export function renderHearingCalendar(params: {
                 const url = URL.createObjectURL(blob);
                 const a = el('a', { href: url, download: 'vyaj-legal-hearings.ics' });
                 a.click();
-                URL.revokeObjectURL(url);
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
                 showToast('Exported .ics calendar with 10 AM / 4 PM / 6 PM alerts');
               },
             }, 'Export Phone Calendar (.ics)'),
